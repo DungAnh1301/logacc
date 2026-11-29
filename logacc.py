@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.4.9"
+APP_VERSION = "1.5.0"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -5349,12 +5349,13 @@ class MainWindow(QWidget):
                             except Exception:
                                 pass
 
-                        # TỰ ĐỘNG TẮT / NGẮT KẾT NỐI EXPRESSVPN SAU KHI ĐỔI TÊN & AVATAR THÀNH CÔNG VÀ ĐÃ ĐÓNG CHROME
+                        # TỰ ĐỘNG TẮT / NGẮT KẾT NỐI EXPRESSVPN + XÓA CARD ẢO SAU KHI DÙNG XONG VÀ ĐÃ ĐÓNG CHROME
                         self.background_log_signal.emit("🌐 [VPN] Đang tự động ngắt kết nối ExpressVPN...")
                         try:
                             cmd_path = r'cd /d "C:\Program Files\ExpressVPN" && .\expressvpnctl'
-                            subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True)
+                            subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
                             self.background_log_signal.emit("✅ [VPN] Đã tự động ngắt kết nối ExpressVPN thành công!")
+                            self._cleanup_stale_virtual_vpn_adapters()
                         except Exception as vpn_err:
                             self.background_log_signal.emit(f"⚠️ [VPN] Không thể ngắt kết nối ExpressVPN: {vpn_err}")
 
@@ -5474,11 +5475,10 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                 for server_slug in us_slugs:
                     if self.wait_if_paused_or_stopped():
                         return
-                    self.background_log_signal.emit(f"🌐 [VPN US] Đang ngắt kết nối cũ & dọn card ảo trước khi kết nối: {server_slug.upper()}...")
+                    self.background_log_signal.emit(f"🌐 [VPN US] Đang kết nối ExpressVPN tới: {server_slug.upper()}...")
                     
                     subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
-                    self._cleanup_stale_virtual_vpn_adapters()
-                    if self.wait_if_paused_or_stopped(1.0):
+                    if self.wait_if_paused_or_stopped(1.5):
                         return
                     subprocess.run(f'{cmd_path} connect "{server_slug}"', shell=True, capture_output=True, timeout=20)
                     
@@ -5515,6 +5515,8 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                         oauth_recovery_str=oauth_recovery_str
                     )
                     if gpm_res == "retry_vpn":
+                        subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
+                        self._cleanup_stale_virtual_vpn_adapters()
                         vpn_rotations += 1
                         if vpn_rotations >= max_vpn_rotations:
                             self.background_log_signal.emit(
@@ -5582,8 +5584,9 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                 self.background_log_signal.emit("🌐 [VPN] Đang tự động ngắt kết nối ExpressVPN...")
                 try:
                     cmd_path = r'cd /d "C:\Program Files\ExpressVPN" && .\expressvpnctl'
-                    subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True)
+                    subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
                     self.background_log_signal.emit("✅ [VPN] Đã tự động ngắt kết nối ExpressVPN thành công!")
+                    self._cleanup_stale_virtual_vpn_adapters()
                 except Exception as vpn_err:
                     self.background_log_signal.emit(f"⚠️ [VPN] Không thể ngắt kết nối ExpressVPN: {vpn_err}")
 
@@ -6508,8 +6511,9 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                                 self.background_log_signal.emit("🌐 [VPN] Đang tự động ngắt kết nối ExpressVPN...")
                                 try:
                                     cmd_path = r'cd /d "C:\Program Files\ExpressVPN" && .\expressvpnctl'
-                                    subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True)
+                                    subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
                                     self.background_log_signal.emit("✅ [VPN] Đã tự động ngắt kết nối ExpressVPN thành công!")
+                                    self._cleanup_stale_virtual_vpn_adapters()
                                 except Exception as vpn_err:
                                     self.background_log_signal.emit(f"⚠️ [VPN] Không thể ngắt kết nối ExpressVPN: {vpn_err}")
 
@@ -6987,12 +6991,13 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         self.btn_pause.setText("TẠM DỪNG")
         self.btn_pause.setStyleSheet("padding: 10px; background-color: #ff9800; color: white; font-weight: bold; border-radius: 4px;")
         
-        # 7. Tự động ngắt kết nối ExpressVPN ở luồng nền khi bấm Stop
+        # 7. Tự động ngắt kết nối ExpressVPN + dọn card ảo sau khi dùng xong ở luồng nền khi bấm Stop
         def _disconnect_vpn():
             try:
                 cmd_path = r'cd /d "C:\Program Files\ExpressVPN" && .\expressvpnctl'
-                subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True)
+                subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
                 self.background_log_signal.emit("🌐 [VPN] Đã tự động ngắt kết nối (Disconnect ExpressVPN).")
+                self._cleanup_stale_virtual_vpn_adapters()
             except Exception as e:
                 self.background_log_signal.emit(f"⚠️ [VPN] Không thể ngắt VPN tự động: {str(e)}")
         threading.Thread(target=_disconnect_vpn, daemon=True).start()
