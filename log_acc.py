@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.4.8"
+APP_VERSION = "1.4.9"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -5402,6 +5402,63 @@ class MainWindow(QWidget):
         random.shuffle(fallback_us)
         return fallback_us
 
+    def _cleanup_stale_virtual_vpn_adapters(self):
+        """Xóa các card mạng ảo VPN cũ/ngắt kết nối (VPN Client Adapter, TAP-Windows, OpenVPN, Wintun cũ...) + Flush DNS trước khi bật VPN."""
+        if sys.platform != "win32":
+            return
+        ps_script = r'''
+$ErrorActionPreference = 'SilentlyContinue'
+$patterns = @('vpn client adapter', 'tap-windows', 'tap0901', 'tap-proton', 'openvpn data channel', 'wintun', 'wireguard', 'expressvpn')
+$exclude = @('vmware', 'virtualbox', 'intel(', 'realtek', 'wi-fi', 'wifi', 'bluetooth', 'wan miniport', 'kernel debug', 'teredo', '6to4', 'ip-https')
+$netMap = @{}
+Get-NetAdapter -IncludeHidden | ForEach-Object { $netMap[$_.PnPDeviceID] = $_.Status }
+$removed = @()
+$denied = 0
+Get-PnpDevice -Class Net | ForEach-Object {
+    $name = [string]$_.FriendlyName
+    $low = $name.ToLower()
+    $isMatch = $false
+    foreach ($p in $patterns) { if ($low -like "*$p*") { $isMatch = $true; break } }
+    if (-not $isMatch) { return }
+    foreach ($ex in $exclude) { if ($low -like "*$ex*") { return } }
+    $adStatus = $netMap[$_.InstanceId]
+    $isStale = ($_.Status -ne 'OK') -or ($adStatus -eq 'Disconnected') -or ($adStatus -eq 'Not Present') -or (-not $adStatus)
+    if ($low -like '*vpn client adapter*' -or $low -like '*tap-windows*' -or $low -like '*openvpn data channel*' -or $isStale) {
+        $out = & pnputil /remove-device "$($_.InstanceId)" 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            $removed += $name
+        } elseif ($out -match 'Access is denied|administrator|5') {
+            $denied++
+        }
+    }
+}
+& ipconfig /flushdns | Out-Null
+Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
+'''
+        try:
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                capture_output=True, text=True, timeout=15, creationflags=cflags
+            )
+            out = (res.stdout or "").strip()
+            removed_str = ""
+            denied_cnt = 0
+            for ln in out.splitlines():
+                if ln.startswith("REMOVED="):
+                    parts = ln.split("|DENIED=")
+                    removed_str = parts[0].replace("REMOVED=", "").strip()
+                    if len(parts) > 1 and parts[1].isdigit():
+                        denied_cnt = int(parts[1])
+            if removed_str:
+                self.background_log_signal.emit(f"🧹 [Card Ảo] Đã xóa card mạng ảo VPN cũ & Flush DNS: {removed_str}")
+            elif denied_cnt > 0:
+                self.background_log_signal.emit(f"⚠️ [Card Ảo] Phát hiện {denied_cnt} card ảo cũ nhưng cần chạy Tool với quyền Administrator để xóa PnP (đã Flush DNS).")
+            else:
+                self.background_log_signal.emit("🧹 [Card Ảo] Không có card mạng ảo VPN thừa nào — đã Flush DNS sạch sẽ.")
+        except Exception as e:
+            self.background_log_signal.emit(f"⚠️ [Card Ảo] Ghi chú dọn card ảo: {str(e)[:90]}")
+
     def connect_vpn_us_background(self, profile_name, api_url, account_password=None, login_mode="qrcode", tiktok_email=None, oauth_recovery_str=None):
         """Đổi VPN sang US; nếu đăng nhập TikTok bị Maximum number -> tự tắt Chrome, đổi VPN US khác và chạy lại."""
         self.log_output.append("🌐 [VPN] Bắt đầu tiến trình đổi IP sang US qua ExpressVPN...")
@@ -5417,10 +5474,11 @@ class MainWindow(QWidget):
                 for server_slug in us_slugs:
                     if self.wait_if_paused_or_stopped():
                         return
-                    self.background_log_signal.emit(f"🌐 [VPN US] Đang kết nối ExpressVPN tới: {server_slug.upper()}...")
+                    self.background_log_signal.emit(f"🌐 [VPN US] Đang ngắt kết nối cũ & dọn card ảo trước khi kết nối: {server_slug.upper()}...")
                     
                     subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
-                    if self.wait_if_paused_or_stopped(1.5):
+                    self._cleanup_stale_virtual_vpn_adapters()
+                    if self.wait_if_paused_or_stopped(1.0):
                         return
                     subprocess.run(f'{cmd_path} connect "{server_slug}"', shell=True, capture_output=True, timeout=20)
                     
