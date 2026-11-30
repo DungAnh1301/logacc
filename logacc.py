@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.5.3"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1512,7 +1512,7 @@ async def run_gemini_cli_fallback(page, step_name, email, password, recovery_lis
     return "wait"
 
 
-async def _run_single_account_session(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, close_after_oauth=False):
+async def _run_single_account_session(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, close_after_oauth=False, manual_otp_wait=False):
     await pause_event.wait()
     if isinstance(recovery_list, str):
         recovery_list = [recovery_list] if recovery_list.strip() else []
@@ -1856,8 +1856,12 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             # BƯỚC 3: CHECK KHUNG BẢO MẬT / THÊM EMAIL KHÔI PHỤC & OTP / PASSKEY
             # ==========================================
             log_signal.emit(f"🛡️ [Bước 3] Kiểm tra khung bảo mật / email khôi phục...")
+            if manual_otp_wait:
+                log_signal.emit("✋ [Chờ xác minh tay] Đến bước email khôi phục/OTP! Bạn hãy tự chọn email & nhập mã trên Chrome — tool đang tự động soi để bắt OAuth2 ngay khi bạn đăng nhập vào được!")
             step3_stuck_iters = 0
             for _ in range(35):
+                if manual_otp_wait:
+                    break
                 await pause_event.wait()
                 await asyncio.sleep(1)
                 content = await safe_page_content(page)
@@ -2146,13 +2150,17 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         prefix_2 = masked_prefix[:2]  # Lấy đúng 2 ký tự đầu theo yêu cầu của Sếp
                         log_signal.emit(f"🔍 Nhận diện email nhận mã: {masked_prefix}*****@{masked_domain} -> Lọc theo 2 chữ cái đầu: '{prefix_2}'")
 
-                        # Quét tất cả tài khoản trong danh sách khôi phục có 2 chữ cái đầu giống
+                        # Quét tất cả tài khoản trong danh sách khôi phục có 2 chữ cái đầu giống VÀ đúng domain (tránh @gmail.com khớp nhầm @hotmail.com)
                         for r in recovery_list:
                             r_email = r.split('|')[0].strip().lower() if '|' in r else r.strip().lower()
-                            if r_email.startswith(prefix_2):
+                            if r_email.startswith(prefix_2) and (not masked_domain or r_email.endswith("@" + masked_domain)):
                                 matched_recoveries.append(r)
 
-                        log_signal.emit(f"📋 Tìm thấy {len(matched_recoveries)}/{len(recovery_list)} email khôi phục bắt đầu bằng '{prefix_2}' để cùng quét mã")
+                        log_signal.emit(f"📋 Tìm thấy {len(matched_recoveries)}/{len(recovery_list)} email khôi phục khớp '{prefix_2}***@{masked_domain}'")
+                        if not matched_recoveries:
+                            log_signal.emit(f"✋ Email nhận mã là '{masked_prefix}***@{masked_domain}' (không nằm trong danh sách Hotmail) -> Đứng chờ bạn nhập mã tay & tự động soi bắt OAuth2!")
+                            manual_otp_wait = True
+                            break
 
                     if not matched_recoveries:
                         matched_recoveries = recovery_list[:]
@@ -2573,15 +2581,18 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             # ==========================================
             # BƯỚC 4: XỬ LÝ MÀN HÌNH CẤP QUYỀN (ACCEPT / SKIP) LẤY OAUTH2
             # ==========================================
-            log_signal.emit(f"🧭 [Bước 4] Đang xử lý màn hình cấp quyền (Accept/Skip) để lấy OAuth2...")
+            log_signal.emit(f"🧭 [Bước 4] Đang tự động soi màn hình cấp quyền (Accept/Skip) & Auth Code để lấy OAuth2...")
             sel_accept = "button[data-testid='appConsentPrimaryButton'], button:has-text('Accept'), button:has-text('Chấp nhận'), input[value='Accept']"
             sel_skip = "a#iShowSkip, .internal-link:has-text('Skip for now')"
             sel_stay = "#idSIButton9"
 
-            for i in range(25):
+            b4_loops = 480 if manual_otp_wait else 25
+            for i in range(b4_loops):
                 await pause_event.wait()
                 await asyncio.sleep(0.5)
                 if "code=" in page.url: break
+                if manual_otp_wait and i > 0 and i % 30 == 0:
+                    log_signal.emit(f"👀 [Đang soi OAuth2] Vẫn đang chờ bạn nhập xong mã khôi phục ({i // 2}/240s)...")
                 
                 try:
                     # Cuộn xuống đáy để đảm bảo nhìn thấy nút Accept
@@ -2629,7 +2640,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         await page.click(sel_stay)
                         continue
 
-                if i in (8, 16):
+                if (not manual_otp_wait) and i in (8, 16):
                     log_signal.emit(f"🤖 [Gemini CLI] Bước 4 bị kẹt ở vòng {i} -> Gọi Gemini CLI phân tích màn hình...")
                     ai_res = await run_gemini_cli_fallback(
                         page, "Bước 4 (Cấp quyền / Stay signed in)", email, password, recovery_list, log_signal, pause_event
@@ -2724,7 +2735,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             log_signal.emit(f"⚠️ Lỗi trong trình duyệt: {str(e)[:50]}")
 
 
-async def process_single_account(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, recovery_changed_signal=None, worker=None, close_after_oauth=False):
+async def process_single_account(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, recovery_changed_signal=None, worker=None, close_after_oauth=False, manual_otp_wait=False):
     await pause_event.wait()
     if isinstance(recovery_list, str):
         current_recovery_list = [recovery_list] if recovery_list.strip() else []
@@ -2747,7 +2758,7 @@ async def process_single_account(raw_input_str, email, password, recovery_list, 
             await asyncio.sleep(2)
 
         try:
-            await _run_single_account_session(raw_input_str, email, password, current_recovery_list, log_signal, result_signal, pause_event, close_after_oauth=close_after_oauth)
+            await _run_single_account_session(raw_input_str, email, password, current_recovery_list, log_signal, result_signal, pause_event, close_after_oauth=close_after_oauth, manual_otp_wait=manual_otp_wait)
             return
         except MicrosoftSessionResetException as ms_err:
             if worker and getattr(worker, "_is_stopped", False):
@@ -3091,13 +3102,8 @@ class RecoveryRefreshWorker(QThread):
                     failed += 1
                     continue
 
-                self.log_signal.emit(f"🚀 [{idx}/{len(self.expired_lines)}] Đang lấy lại OAuth2 mới cho: {email}...")
-                # Dùng các email khôi phục còn LIVE khác (tránh tự dùng chính nó)
+                self.log_signal.emit(f"🚀 [{idx}/{len(self.expired_lines)}] Đang lấy lại OAuth2 mới cho: {email} (chế độ chờ nhập mã khôi phục tay & tự soi OAuth2)...")
                 pool = [r for r in self.live_recovery_pool if email.lower() not in r.lower()]
-                if not pool:
-                    self.log_signal.emit(f"⚠️ Không còn email khôi phục LIVE nào khác để nhận OTP cho {email}.")
-                    failed += 1
-                    continue
 
                 got_res = {"val": None}
                 class _CapSig:
@@ -3111,7 +3117,7 @@ class RecoveryRefreshWorker(QThread):
                     loop.run_until_complete(process_single_account(
                         line, email, password, pool,
                         self.log_signal, _CapSig(_on_res), pause_ev,
-                        worker=self, close_after_oauth=True
+                        worker=self, close_after_oauth=True, manual_otp_wait=True
                     ))
                 except Exception as ex:
                     self.log_signal.emit(f"❌ Lỗi khi lấy lại OAuth2 cho {email}: {str(ex)[:90]}")
@@ -3250,13 +3256,8 @@ class RecoveryEmailsDialog(QDialog):
             self.btn_check_live.setEnabled(True)
             self.btn_refresh_expired.setEnabled(True)
             return
-        if not live_lines:
-            self._append_log("⚠️ Tất cả email khôi phục đều đã hết hạn — không có email LIVE nào để nhận OTP tự động!")
-            self.btn_check_live.setEnabled(True)
-            self.btn_refresh_expired.setEnabled(True)
-            return
 
-        self._append_log(f"🔄 Phát hiện {len(expired_lines)} email hết hạn, dùng {len(live_lines)} email LIVE để tự động lấy lại OAuth2 mới...")
+        self._append_log(f"🔄 Phát hiện {len(expired_lines)} email hết hạn -> Sẽ mở Chrome đăng nhập & tự soi OAuth2 sau khi bạn nhập mã khôi phục!")
         self.btn_refresh_expired.setText("🛑 Dừng Lấy Lại")
         self.btn_refresh_expired.setEnabled(True)
 
