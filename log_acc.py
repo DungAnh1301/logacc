@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.5.1"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -3053,16 +3053,98 @@ class ResultsDialog(QDialog):
             QMessageBox.information(self, "Thông báo", "Đã xóa toàn bộ kết quả cũ!")
 
 
+class RecoveryRefreshWorker(QThread):
+    """Luồng tự động đăng nhập lấy lại OAuth2 mới cho các email khôi phục bị hết hạn."""
+    log_signal = pyqtSignal(str)
+    updated_signal = pyqtSignal(str, str)  # email_lower, new_full_line
+    finished_signal = pyqtSignal(int, int) # refreshed_count, failed_count
+
+    def __init__(self, expired_lines, live_recovery_pool):
+        super().__init__()
+        self.expired_lines = expired_lines
+        self.live_recovery_pool = live_recovery_pool
+        self._is_stopped = False
+
+    def stop(self):
+        self._is_stopped = True
+
+    def run(self):
+        if sys.platform == "win32":
+            try:
+                asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+            except Exception:
+                pass
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        pause_ev = asyncio.Event()
+        pause_ev.set()
+
+        refreshed = 0
+        failed = 0
+        try:
+            for idx, line in enumerate(self.expired_lines, 1):
+                if self._is_stopped:
+                    break
+                email, password, _ = extract_email_and_password(line)
+                if not email or not password:
+                    self.log_signal.emit(f"⚠️ [{idx}/{len(self.expired_lines)}] Bỏ qua dòng thiếu email/mật khẩu: {line[:40]}")
+                    failed += 1
+                    continue
+
+                self.log_signal.emit(f"🚀 [{idx}/{len(self.expired_lines)}] Đang lấy lại OAuth2 mới cho: {email}...")
+                # Dùng các email khôi phục còn LIVE khác (tránh tự dùng chính nó)
+                pool = [r for r in self.live_recovery_pool if email.lower() not in r.lower()]
+                if not pool:
+                    self.log_signal.emit(f"⚠️ Không còn email khôi phục LIVE nào khác để nhận OTP cho {email}.")
+                    failed += 1
+                    continue
+
+                got_res = {"val": None}
+                class _CapSig:
+                    def __init__(self, fn): self.fn = fn
+                    def emit(self, v): self.fn(v)
+
+                def _on_res(val):
+                    got_res["val"] = val
+
+                try:
+                    loop.run_until_complete(process_single_account(
+                        line, email, password, pool,
+                        self.log_signal, _CapSig(_on_res), pause_ev,
+                        worker=self, close_after_oauth=True
+                    ))
+                except Exception as ex:
+                    self.log_signal.emit(f"❌ Lỗi khi lấy lại OAuth2 cho {email}: {str(ex)[:90]}")
+
+                if got_res["val"]:
+                    refreshed += 1
+                    self.updated_signal.emit(email.lower(), got_res["val"])
+                    # Thêm chính email vừa hồi sinh vào pool để dùng tiếp cho các email sau nếu cần
+                    if got_res["val"] not in self.live_recovery_pool:
+                        self.live_recovery_pool.append(got_res["val"])
+                    self.log_signal.emit(f"✅ Đã cấp lại OAuth2 mới thành công cho: {email}")
+                else:
+                    failed += 1
+                    self.log_signal.emit(f"❌ Chưa lấy được OAuth2 mới cho: {email}")
+        finally:
+            try:
+                loop.close()
+            except Exception:
+                pass
+            self.finished_signal.emit(refreshed, failed)
+
+
 class RecoveryEmailsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Quản Lý Danh Sách Email Khôi Phục")
-        self.resize(680, 480)
+        self.resize(740, 560)
+        self.refresh_worker = None
         self.setStyleSheet("""
             QDialog { background-color: #121212; color: #ffffff; }
             QLabel { color: #e0e0e0; font-size: 13px; }
             QTextEdit { background-color: #1e1e1e; color: #03dac6; border: 1px solid #333; border-radius: 4px; font-family: Consolas, monospace; font-size: 12px; }
-            QPushButton { border-radius: 4px; padding: 8px 16px; font-weight: bold; }
+            QPushButton { border-radius: 4px; padding: 8px 12px; font-weight: bold; }
         """)
 
         layout = QVBoxLayout(self)
@@ -3074,9 +3156,24 @@ class RecoveryEmailsDialog(QDialog):
         self.text_edit = QTextEdit()
         emails = load_recovery_emails()
         self.text_edit.setPlainText("\n".join(emails))
-        layout.addWidget(self.text_edit)
+        layout.addWidget(self.text_edit, stretch=1)
+
+        self.status_log = QTextEdit()
+        self.status_log.setReadOnly(True)
+        self.status_log.setMaximumHeight(115)
+        self.status_log.setStyleSheet("background-color: #0b0b0b; color: #b9f6ca; border: 1px solid #333; font-family: Consolas, monospace; font-size: 11px;")
+        self.status_log.setPlaceholderText("Bấm '🔍 Kiểm Tra Live/Die' hoặc '🔄 Lấy Lại OAuth2 Hết Hạn' để kiểm tra và gia hạn tự động...")
+        layout.addWidget(self.status_log)
 
         btn_layout = QHBoxLayout()
+        self.btn_check_live = QPushButton("🔍 Kiểm Tra Live/Die")
+        self.btn_check_live.setStyleSheet("background-color: #0277bd; color: white;")
+        self.btn_check_live.clicked.connect(self.check_all_tokens)
+
+        self.btn_refresh_expired = QPushButton("🔄 Lấy Lại OAuth2 Hết Hạn")
+        self.btn_refresh_expired.setStyleSheet("background-color: #ef6c00; color: white;")
+        self.btn_refresh_expired.clicked.connect(self.refresh_expired_tokens)
+
         self.btn_save = QPushButton("💾 Lưu Danh Sách")
         self.btn_save.setStyleSheet("background-color: #00897b; color: white;")
         self.btn_save.clicked.connect(self.save_and_close)
@@ -3085,14 +3182,134 @@ class RecoveryEmailsDialog(QDialog):
         self.btn_cancel.setStyleSheet("background-color: #424242; color: white;")
         self.btn_cancel.clicked.connect(self.reject)
 
+        btn_layout.addWidget(self.btn_check_live)
+        btn_layout.addWidget(self.btn_refresh_expired)
         btn_layout.addStretch()
         btn_layout.addWidget(self.btn_save)
         btn_layout.addWidget(self.btn_cancel)
         layout.addLayout(btn_layout)
 
+    def _get_lines(self):
+        return [ln.strip() for ln in self.text_edit.toPlainText().splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+    def _append_log(self, msg):
+        self.status_log.append(msg)
+        self.status_log.moveCursor(QTextCursor.MoveOperation.End)
+        if self.parent() and hasattr(self.parent(), "background_log_signal"):
+            self.parent().background_log_signal.emit(msg)
+
+    def _check_lines_live_status(self, lines):
+        import concurrent.futures
+        results = {}
+        def _probe(ln):
+            tk = get_graph_access_token_quick(ln)
+            return ln, bool(tk)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(max(1, len(lines)), 8)) as ex:
+            for ln, ok in ex.map(_probe, lines):
+                results[ln] = ok
+        return results
+
+    def check_all_tokens(self):
+        lines = self._get_lines()
+        if not lines:
+            self._append_log("⚠️ Danh sách email khôi phục đang trống!")
+            return
+        self.btn_check_live.setEnabled(False)
+        self._append_log(f"🔍 Đang kiểm tra nhanh OAuth2 cho {len(lines)} email khôi phục...")
+        QApplication.processEvents()
+
+        def _run():
+            res = self._check_lines_live_status(lines)
+            live_cnt = sum(1 for v in res.values() if v)
+            die_cnt = len(lines) - live_cnt
+            for ln in lines:
+                em = ln.split('|')[0].strip()
+                tag = "✅ LIVE" if res.get(ln) else "❌ HẾT HẠN / LỖI"
+                QTimer.singleShot(0, lambda m=f"  • {em}: {tag}": self._append_log(m))
+            QTimer.singleShot(0, lambda: self._append_log(f"📊 Kết quả: {live_cnt} LIVE | {die_cnt} HẾT HẠN."))
+            QTimer.singleShot(0, lambda: self.btn_check_live.setEnabled(True))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def refresh_expired_tokens(self):
+        if self.refresh_worker and self.refresh_worker.isRunning():
+            self.refresh_worker.stop()
+            self._append_log("🛑 Đang dừng tiến trình lấy lại OAuth2...")
+            self.btn_refresh_expired.setEnabled(False)
+            return
+
+        lines = self._get_lines()
+        if not lines:
+            self._append_log("⚠️ Danh sách email khôi phục đang trống!")
+            return
+
+        self.btn_check_live.setEnabled(False)
+        self.btn_refresh_expired.setEnabled(False)
+        self._append_log("🔍 Đang quét tìm các email khôi phục bị hết hạn OAuth2...")
+
+        def _prepare():
+            res = self._check_lines_live_status(lines)
+            live_lines = [ln for ln in lines if res.get(ln)]
+            expired_lines = [ln for ln in lines if not res.get(ln)]
+
+            def _start_worker():
+                if not expired_lines:
+                    self._append_log(f"✅ Toàn bộ {len(live_lines)} email khôi phục đều đang LIVE! Không cần lấy lại.")
+                    self.btn_check_live.setEnabled(True)
+                    self.btn_refresh_expired.setEnabled(True)
+                    return
+                if not live_lines:
+                    self._append_log("⚠️ Tất cả email khôi phục đều đã hết hạn — không có email LIVE nào để nhận OTP tự động!")
+                    self.btn_check_live.setEnabled(True)
+                    self.btn_refresh_expired.setEnabled(True)
+                    return
+
+                self._append_log(f"🔄 Phát hiện {len(expired_lines)} email hết hạn, dùng {len(live_lines)} email LIVE để tự động lấy lại OAuth2 mới...")
+                self.btn_refresh_expired.setText("🛑 Dừng Lấy Lại")
+                self.btn_refresh_expired.setEnabled(True)
+
+                self.refresh_worker = RecoveryRefreshWorker(expired_lines, list(live_lines))
+                self.refresh_worker.log_signal.connect(self._append_log)
+                self.refresh_worker.updated_signal.connect(self._on_recovery_line_refreshed)
+                self.refresh_worker.finished_signal.connect(self._on_refresh_finished)
+                self.refresh_worker.start()
+
+            QTimer.singleShot(0, _start_worker)
+
+        threading.Thread(target=_prepare, daemon=True).start()
+
+    def _on_recovery_line_refreshed(self, email_low, new_full_line):
+        cur_lines = self._get_lines()
+        new_lines = []
+        replaced = False
+        for ln in cur_lines:
+            ln_em = ln.split('|')[0].strip().lower()
+            if ln_em == email_low:
+                new_lines.append(new_full_line)
+                replaced = True
+            else:
+                new_lines.append(ln)
+        if not replaced:
+            new_lines.append(new_full_line)
+        self.text_edit.setPlainText("\n".join(new_lines))
+        save_recovery_emails(new_lines)
+        if self.parent() and hasattr(self.parent(), "refresh_recovery_combo"):
+            self.parent().refresh_recovery_combo()
+
+    def _on_refresh_finished(self, ok_cnt, fail_cnt):
+        self.btn_refresh_expired.setText("🔄 Lấy Lại OAuth2 Hết Hạn")
+        self.btn_refresh_expired.setEnabled(True)
+        self.btn_check_live.setEnabled(True)
+        self._append_log(f"🏁 [Hoàn tất] Đã gia hạn thành công {ok_cnt} email | Thất bại {fail_cnt} email (đã tự lưu vào danh sách).")
+
+    def closeEvent(self, event):
+        if self.refresh_worker and self.refresh_worker.isRunning():
+            self.refresh_worker.stop()
+            self.refresh_worker.wait(1500)
+        super().closeEvent(event)
+
     def save_and_close(self):
-        content = self.text_edit.toPlainText().strip()
-        lines = [line.strip() for line in content.splitlines() if line.strip() and not line.strip().startswith("#")]
+        lines = self._get_lines()
         save_recovery_emails(lines)
         QMessageBox.information(self, "Thông báo", f"Đã lưu thành công {len(lines)} email khôi phục!")
         self.accept()
