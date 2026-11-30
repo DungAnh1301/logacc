@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.5.2"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -3135,11 +3135,18 @@ class RecoveryRefreshWorker(QThread):
 
 
 class RecoveryEmailsDialog(QDialog):
+    _probe_log_signal = pyqtSignal(str)
+    _probe_done_signal = pyqtSignal()
+    _refresh_ready_signal = pyqtSignal(list, list)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Quản Lý Danh Sách Email Khôi Phục")
         self.resize(740, 560)
         self.refresh_worker = None
+        self._probe_log_signal.connect(self._append_log)
+        self._probe_done_signal.connect(self._on_probe_done)
+        self._refresh_ready_signal.connect(self._on_refresh_prepared)
         self.setStyleSheet("""
             QDialog { background-color: #121212; color: #ffffff; }
             QLabel { color: #e0e0e0; font-size: 13px; }
@@ -3209,6 +3216,9 @@ class RecoveryEmailsDialog(QDialog):
                 results[ln] = ok
         return results
 
+    def _on_probe_done(self):
+        self.btn_check_live.setEnabled(True)
+
     def check_all_tokens(self):
         lines = self._get_lines()
         if not lines:
@@ -3216,20 +3226,45 @@ class RecoveryEmailsDialog(QDialog):
             return
         self.btn_check_live.setEnabled(False)
         self._append_log(f"🔍 Đang kiểm tra nhanh OAuth2 cho {len(lines)} email khôi phục...")
-        QApplication.processEvents()
 
         def _run():
-            res = self._check_lines_live_status(lines)
-            live_cnt = sum(1 for v in res.values() if v)
-            die_cnt = len(lines) - live_cnt
-            for ln in lines:
-                em = ln.split('|')[0].strip()
-                tag = "✅ LIVE" if res.get(ln) else "❌ HẾT HẠN / LỖI"
-                QTimer.singleShot(0, lambda m=f"  • {em}: {tag}": self._append_log(m))
-            QTimer.singleShot(0, lambda: self._append_log(f"📊 Kết quả: {live_cnt} LIVE | {die_cnt} HẾT HẠN."))
-            QTimer.singleShot(0, lambda: self.btn_check_live.setEnabled(True))
+            try:
+                res = self._check_lines_live_status(lines)
+                live_cnt = sum(1 for v in res.values() if v)
+                die_cnt = len(lines) - live_cnt
+                for ln in lines:
+                    em = ln.split('|')[0].strip()
+                    tag = "✅ LIVE" if res.get(ln) else "❌ HẾT HẠN / LỖI"
+                    self._probe_log_signal.emit(f"  • {em}: {tag}")
+                self._probe_log_signal.emit(f"📊 Kết quả: {live_cnt} LIVE | {die_cnt} HẾT HẠN.")
+            except Exception as ex:
+                self._probe_log_signal.emit(f"❌ Lỗi khi kiểm tra OAuth2: {str(ex)[:120]}")
+            finally:
+                self._probe_done_signal.emit()
 
         threading.Thread(target=_run, daemon=True).start()
+
+    def _on_refresh_prepared(self, live_lines, expired_lines):
+        if not expired_lines:
+            self._append_log(f"✅ Toàn bộ {len(live_lines)} email khôi phục đều đang LIVE! Không cần lấy lại.")
+            self.btn_check_live.setEnabled(True)
+            self.btn_refresh_expired.setEnabled(True)
+            return
+        if not live_lines:
+            self._append_log("⚠️ Tất cả email khôi phục đều đã hết hạn — không có email LIVE nào để nhận OTP tự động!")
+            self.btn_check_live.setEnabled(True)
+            self.btn_refresh_expired.setEnabled(True)
+            return
+
+        self._append_log(f"🔄 Phát hiện {len(expired_lines)} email hết hạn, dùng {len(live_lines)} email LIVE để tự động lấy lại OAuth2 mới...")
+        self.btn_refresh_expired.setText("🛑 Dừng Lấy Lại")
+        self.btn_refresh_expired.setEnabled(True)
+
+        self.refresh_worker = RecoveryRefreshWorker(expired_lines, list(live_lines))
+        self.refresh_worker.log_signal.connect(self._append_log)
+        self.refresh_worker.updated_signal.connect(self._on_recovery_line_refreshed)
+        self.refresh_worker.finished_signal.connect(self._on_refresh_finished)
+        self.refresh_worker.start()
 
     def refresh_expired_tokens(self):
         if self.refresh_worker and self.refresh_worker.isRunning():
@@ -3248,33 +3283,14 @@ class RecoveryEmailsDialog(QDialog):
         self._append_log("🔍 Đang quét tìm các email khôi phục bị hết hạn OAuth2...")
 
         def _prepare():
-            res = self._check_lines_live_status(lines)
-            live_lines = [ln for ln in lines if res.get(ln)]
-            expired_lines = [ln for ln in lines if not res.get(ln)]
-
-            def _start_worker():
-                if not expired_lines:
-                    self._append_log(f"✅ Toàn bộ {len(live_lines)} email khôi phục đều đang LIVE! Không cần lấy lại.")
-                    self.btn_check_live.setEnabled(True)
-                    self.btn_refresh_expired.setEnabled(True)
-                    return
-                if not live_lines:
-                    self._append_log("⚠️ Tất cả email khôi phục đều đã hết hạn — không có email LIVE nào để nhận OTP tự động!")
-                    self.btn_check_live.setEnabled(True)
-                    self.btn_refresh_expired.setEnabled(True)
-                    return
-
-                self._append_log(f"🔄 Phát hiện {len(expired_lines)} email hết hạn, dùng {len(live_lines)} email LIVE để tự động lấy lại OAuth2 mới...")
-                self.btn_refresh_expired.setText("🛑 Dừng Lấy Lại")
-                self.btn_refresh_expired.setEnabled(True)
-
-                self.refresh_worker = RecoveryRefreshWorker(expired_lines, list(live_lines))
-                self.refresh_worker.log_signal.connect(self._append_log)
-                self.refresh_worker.updated_signal.connect(self._on_recovery_line_refreshed)
-                self.refresh_worker.finished_signal.connect(self._on_refresh_finished)
-                self.refresh_worker.start()
-
-            QTimer.singleShot(0, _start_worker)
+            try:
+                res = self._check_lines_live_status(lines)
+                live_lines = [ln for ln in lines if res.get(ln)]
+                expired_lines = [ln for ln in lines if not res.get(ln)]
+                self._refresh_ready_signal.emit(live_lines, expired_lines)
+            except Exception as ex:
+                self._probe_log_signal.emit(f"❌ Lỗi quét OAuth2: {str(ex)[:120]}")
+                self._refresh_ready_signal.emit([], [])
 
         threading.Thread(target=_prepare, daemon=True).start()
 
