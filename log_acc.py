@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.4"
+APP_VERSION = "1.5.5"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -868,6 +868,68 @@ def save_account_result(result_str):
                     f.write(res_clean + "\n")
         except Exception as e:
             safe_print(f"Lỗi lưu kết quả tới {target}: {e}")
+
+def generate_username_from_nickname(nickname):
+    """Tạo username TikTok từ tên thật: họ+tên hoặc tên+họ viết liền + '.' + random 5-7 số (vd: SanaMalik.654322)."""
+    import unicodedata
+    txt = str(nickname or "").strip().replace("đ", "d").replace("Đ", "D")
+    txt = unicodedata.normalize("NFKD", txt).encode("ascii", "ignore").decode("ascii")
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", txt) if w]
+    if not words:
+        words = ["user"]
+    if len(words) >= 2 and random.choice([True, False]):
+        ordered = [words[-1]] + words[:-1]
+    else:
+        ordered = words
+    base = "".join(ordered)
+    digits_len = random.randint(5, 7)
+    suffix = "".join(str(random.randint(0, 9)) for _ in range(digits_len))
+    max_base = max(3, 24 - 1 - digits_len)
+    base = base[:max_base]
+    return f"{base}.{suffix}"
+
+def replace_result_by_email(email, new_result_line):
+    """Cập nhật/thay thế dòng kết quả trong results.txt theo email (ví dụ sau khi đổi username TikTok)."""
+    if not email or not new_result_line:
+        return
+    em_low = email.strip().lower()
+    new_clean = str(new_result_line).strip()
+    candidate_paths = [
+        RESULTS_FILE,
+        os.path.join(APP_DIR, "results.txt"),
+        os.path.join(APP_DIR, "dist", "results.txt"),
+        os.path.join(os.path.dirname(APP_DIR), "results.txt"),
+        r"E:\Outh2 hotmail\results.txt",
+        r"E:\Outh2 hotmail\dist\results.txt",
+    ]
+    target_files = set()
+    for p in candidate_paths:
+        if p and os.path.exists(os.path.dirname(p)):
+            target_files.add(os.path.abspath(p))
+
+    for target in target_files:
+        try:
+            lines = []
+            replaced = False
+            if os.path.isfile(target):
+                with open(target, "r", encoding="utf-8") as f:
+                    for ln in f:
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        if em_low in s.lower():
+                            if not replaced:
+                                lines.append(new_clean)
+                                replaced = True
+                        else:
+                            lines.append(s)
+            if not replaced:
+                lines.append(new_clean)
+            with open(target, "w", encoding="utf-8") as f:
+                for ln in lines:
+                    f.write(ln + "\n")
+        except Exception as e:
+            safe_print(f"Lỗi cập nhật kết quả tới {target}: {e}")
 
 def load_successful_account_emails():
     completed_emails = set()
@@ -4132,6 +4194,7 @@ class MainWindow(QWidget):
     otp_received_signal = pyqtSignal(str)
     auto_advance_next_signal = pyqtSignal()
     trigger_change_name_avatar_signal = pyqtSignal()
+    username_updated_signal = pyqtSignal(str, str)  # new_username, account_email
 
     def __init__(self):
         super().__init__()
@@ -4154,6 +4217,7 @@ class MainWindow(QWidget):
         self.otp_received_signal.connect(self.on_otp_received)
         self.auto_advance_next_signal.connect(self._on_auto_advance_next)
         self.trigger_change_name_avatar_signal.connect(self.trigger_change_name_avatar)
+        self.username_updated_signal.connect(self._on_username_updated)
         self.initUI()
 
         # Tự động quét API / khởi động GPM & giải License sau 1.2s khi mở app
@@ -4938,9 +5002,9 @@ class MainWindow(QWidget):
                 
         return result_list
 
-    def run_tiktok_profile_update(self, remote_address, chosen_nick, chosen_avatar, profile_id=None, api_url=None):
-        """Tự động hoàn toàn từ Trang chủ -> Vào Profile -> Bấm Edit profile -> Thay Avatar & Tên Nick -> Bấm Lưu qua CDP."""
-        if not chosen_nick and not chosen_avatar:
+    def run_tiktok_profile_update(self, remote_address, chosen_nick, chosen_avatar, profile_id=None, api_url=None, account_email=None, chosen_username=None):
+        """Tự động hoàn toàn từ Trang chủ -> Vào Profile -> Bấm Edit profile -> Thay Avatar, Tên Nick & Username -> Bấm Lưu qua CDP."""
+        if not chosen_nick and not chosen_avatar and not chosen_username:
             return
 
         def update_thread():
@@ -5273,6 +5337,7 @@ class MainWindow(QWidget):
                     # Biến cờ đánh dấu từng công đoạn
                     avatar_success = True if not (chosen_avatar and os.path.isfile(chosen_avatar)) else False
                     nick_success = True if not chosen_nick else False
+                    username_success = True if not chosen_username else False
 
                     # =========================================================================
                     # PHẦN 1: THAY ĐỔI, LƯU RIÊNG & KIỂM TRA AVATAR
@@ -5561,9 +5626,139 @@ class MainWindow(QWidget):
                             self.background_log_signal.emit("⚠️ [TikTok] Không tìm thấy ô nhập tên nick qua cấu trúc HTML.")
 
                     # =========================================================================
+                    # PHẦN 3: THAY ĐỔI, ĐỢI TÍCH XANH & LƯU USERNAME (ID)
+                    # =========================================================================
+                    if chosen_username:
+                        target_page.wait_for_timeout(1500)
+                        for uname_try in range(1, 4):
+                            candidate_uname = chosen_username if uname_try == 1 else generate_username_from_nickname(chosen_nick)
+                            self.background_log_signal.emit(f"🆔 [Phần 3: Đổi Username] Thử điền Username (Lần {uname_try}/3): '{candidate_uname}'...")
+
+                            if not open_edit_dialog("thay đổi Username"):
+                                break
+
+                            found_uname_input = False
+                            try:
+                                found_uname_input = target_page.evaluate('''() => {
+                                    const dialog = document.querySelector('div[data-e2e="edit-profile-popup"], div[aria-label="Edit profile"]') || document.body;
+                                    let inp = dialog.querySelector('input[placeholder="Username"], [data-e2e="edit-profile-username-input"] input, input[data-e2e="edit-profile-username-input"]');
+                                    if (!inp) {
+                                        const textInputs = Array.from(dialog.querySelectorAll('input:not([type="file"]):not([type="hidden"]):not([type="search"])'));
+                                        inp = textInputs.find(i => {
+                                            const row = i.closest('div[class*="DivItem"], div[class*="ItemContainer"]') || i.parentElement;
+                                            const txt = (row ? row.innerText : '').toLowerCase();
+                                            return txt.includes('@') || txt.includes('tiktok.com') || txt.includes('username');
+                                        });
+                                        if (!inp && textInputs.length >= 2) inp = textInputs[0];
+                                    }
+                                    if (inp) {
+                                        inp.setAttribute('data-target-username-input', 'true');
+                                        return true;
+                                    }
+                                    return false;
+                                }''')
+                            except Exception as u_err:
+                                self.background_log_signal.emit(f"⚠️ [TikTok] Lỗi quét HTML ô Username: {u_err}")
+
+                            if not found_uname_input:
+                                self.background_log_signal.emit("⚠️ [TikTok] Không tìm thấy ô nhập Username trong popup Edit profile.")
+                                break
+
+                            uname_loc = target_page.locator('input[data-target-username-input="true"]').first
+                            try:
+                                uname_loc.click(force=True, timeout=3000)
+                                target_page.wait_for_timeout(250)
+                                uname_loc.fill("")
+                                target_page.wait_for_timeout(150)
+                                uname_loc.fill(candidate_uname)
+                                target_page.evaluate('''(val) => {
+                                    const inp = document.querySelector('input[data-target-username-input="true"]');
+                                    if (inp) {
+                                        inp.focus();
+                                        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+                                        if (setter) setter.call(inp, val); else inp.value = val;
+                                        inp.dispatchEvent(new Event('input', { bubbles: true }));
+                                        inp.dispatchEvent(new Event('change', { bubbles: true }));
+                                    }
+                                }''', candidate_uname)
+                            except Exception as fill_u_err:
+                                self.background_log_signal.emit(f"⚠️ [TikTok] Lỗi điền Username: {fill_u_err}")
+                                continue
+
+                            # Đợi TikTok kiểm tra username hợp lệ & hiện dấu tích xanh (hoặc nút Save mở khóa)
+                            self.background_log_signal.emit(f"⏳ [TikTok] Đang đợi kiểm tra Username '{candidate_uname}' load ra dấu tích...")
+                            uname_valid = False
+                            uname_taken = False
+                            for chk in range(10):
+                                target_page.wait_for_timeout(800)
+                                try:
+                                    chk_res = target_page.evaluate('''() => {
+                                        const dialog = document.querySelector('div[data-e2e="edit-profile-popup"], div[aria-label="Edit profile"]') || document.body;
+                                        const inp = dialog.querySelector('input[data-target-username-input="true"]');
+                                        const row = inp ? (inp.closest('div[class*="DivItem"], div[class*="ItemContainer"]') || inp.parentElement.parentElement) : dialog;
+                                        const rowTxt = (row ? row.innerText : '').toLowerCase();
+                                        const hasErr = !!(row && row.querySelector('[class*="Error" i], [data-e2e*="error" i]')) ||
+                                                       rowTxt.includes("isn't available") || rowTxt.includes("not available") ||
+                                                       rowTxt.includes("already") || rowTxt.includes("không khả dụng") || rowTxt.includes("đã được sử dụng");
+                                        const hasCheckSvg = !!(row && row.querySelector('svg[class*="Check" i], svg[data-e2e*="check" i], path[fill*="#0BE09B" i], path[fill*="#20D5EC" i], svg[color*="green" i], [class*="Success" i]'));
+                                        const saveBtn = dialog.querySelector('button[data-e2e="edit-profile-save"]') || Array.from(dialog.querySelectorAll('button')).find(b => {
+                                            const t = (b.innerText || '').trim().toLowerCase();
+                                            return t === 'save' || t === 'lưu';
+                                        });
+                                        const saveEnabled = !!(saveBtn && !saveBtn.disabled);
+                                        return { hasErr, hasCheckSvg, saveEnabled };
+                                    }''')
+                                    if isinstance(chk_res, dict):
+                                        if chk_res.get("hasErr"):
+                                            uname_taken = True
+                                            break
+                                        if chk_res.get("hasCheckSvg") or (chk >= 2 and chk_res.get("saveEnabled")):
+                                            uname_valid = True
+                                            self.background_log_signal.emit(f"✅ [TikTok] Username '{candidate_uname}' đã hiện tích hợp lệ!")
+                                            break
+                                except Exception:
+                                    pass
+
+                            try:
+                                target_page.evaluate("() => { const i = document.querySelector('input[data-target-username-input=\"true\"]'); if (i) i.removeAttribute('data-target-username-input'); }")
+                            except Exception:
+                                pass
+
+                            if uname_taken or not uname_valid:
+                                self.background_log_signal.emit(f"⚠️ [TikTok] Username '{candidate_uname}' chưa hợp lệ/bị trùng -> Thử random số khác...")
+                                continue
+
+                            if click_save_dialog("Username"):
+                                self.background_log_signal.emit(f"🔍 [TikTok] Đang xác nhận Username mới '{candidate_uname}'...")
+                                for u_chk in range(1, 4):
+                                    target_page.wait_for_timeout(1500)
+                                    if handle_confirm_modal(timeout_rounds=2):
+                                        target_page.wait_for_timeout(3000)
+                                    cur_url_low = (target_page.url or "").lower()
+                                    cur_html_low = ""
+                                    try:
+                                        cur_html_low = target_page.content().lower()
+                                    except Exception:
+                                        pass
+                                    if candidate_uname.lower() in cur_url_low or candidate_uname.lower() in cur_html_low:
+                                        username_success = True
+                                        chosen_username = candidate_uname
+                                        self.background_log_signal.emit(f"✅ [TikTok] Đã đổi Username thành công: @{chosen_username}!")
+                                        if account_email:
+                                            self.username_updated_signal.emit(chosen_username, account_email)
+                                        break
+                                    try:
+                                        target_page.reload(wait_until="domcontentloaded", timeout=25000)
+                                        target_page.wait_for_timeout(3000)
+                                    except Exception:
+                                        pass
+                                if username_success:
+                                    break
+
+                    # =========================================================================
                     # TỔNG KẾT & QUYẾT ĐỊNH ĐÓNG TRÌNH DUYỆT
                     # =========================================================================
-                    final_success = avatar_success and nick_success
+                    final_success = avatar_success and nick_success and username_success
 
                     # KẾT THÚC TIẾN TRÌNH: CHỈ ĐÓNG CHROME KHI THỰC SỰ THÀNH CÔNG, LỖI THÌ GIỮ NGUYÊN
                     if final_success:
@@ -5603,6 +5798,8 @@ class MainWindow(QWidget):
                             error_reasons.append("Chưa đổi được Avatar")
                         if chosen_nick and not nick_success:
                             error_reasons.append(f"Chưa cập nhật được tên '{chosen_nick}'")
+                        if chosen_username and not username_success:
+                            error_reasons.append(f"Chưa đổi được Username '{chosen_username}'")
                         reason_str = ", ".join(error_reasons) if error_reasons else "Thông tin chưa cập nhật"
                         self.background_log_signal.emit(f"❌ [TikTok] ĐỔI THÔNG TIN THẤT BẠI: {reason_str}.")
                         self.background_log_signal.emit("⚠️ [TikTok] GIỮ NGUYÊN TRÌNH DUYỆT CHROME để bạn kiểm tra, KHÔNG đóng Chrome!")
@@ -5772,6 +5969,35 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         # Chạy bằng luồng phụ tránh đơ app
         import threading
         threading.Thread(target=run_vpn, daemon=True).start()
+
+    def _on_username_updated(self, new_username, account_email):
+        """Lưu kết quả mới dạng new_username|mk_tiktok|email|mk_hotmail|token|client_id sau khi đổi Username thành công."""
+        if not new_username or not account_email:
+            return
+        raw_acc = self.get_current_raw_account()
+        cur_res = self.result_output.text().strip()
+        _, tk_pass, em, hm_pass = extract_tiktok_and_hotmail_creds(raw_acc)
+        if not em:
+            em = account_email
+        if not hm_pass:
+            _, hm_pass, _ = extract_email_and_password(cur_res or find_result_by_email(em) or "")
+        if not tk_pass:
+            tk_pass = hm_pass
+
+        outh2, client_id = parse_oauth2_and_client_id(cur_res or find_result_by_email(em) or raw_acc)
+        if outh2 and client_id:
+            new_line = f"{new_username}|{tk_pass}|{em}|{hm_pass}|{outh2}|{client_id}"
+        else:
+            new_line = f"{new_username}|{tk_pass}|{em}|{hm_pass}"
+
+        self.result_output.setText(new_line)
+        replace_result_by_email(em, new_line)
+
+        if em.lower() in self.account_gpm_map:
+            self.account_gpm_map[new_username.lower()] = self.account_gpm_map[em.lower()]
+            self.save_settings_from_gui()
+
+        self.log_output.append(f"💾 [Kết quả mới] Đã lưu Username mới vào results.txt: {new_username}|{tk_pass}|{em}|...")
 
     def _on_auto_advance_next(self):
         """Tự động chuyển sang tài khoản tiếp theo & profile GPM tiếp theo khi đăng nhập thành công."""
@@ -6944,16 +7170,18 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                 return
 
             chosen_nick = get_random_nickname() if do_nick else None
+            chosen_username = generate_username_from_nickname(chosen_nick) if chosen_nick else None
             chosen_avatar = get_random_avatar() if do_avatar else None
+            _, _, cur_account_email, _ = extract_tiktok_and_hotmail_creds(self.get_current_raw_account())
 
             if do_nick and not chosen_nick and do_avatar and not chosen_avatar:
                 self.log_output.append("⚠️ File nicknames.txt và thư mục avatars/ đều trống!")
                 return
 
-            self.log_output.append(f"🚀 [Bấm Đổi Tên + Avatar] Profile: {profile_name}...")
+            self.log_output.append(f"🚀 [Bấm Đổi Tên + Avatar + Username] Profile: {profile_name}...")
             if do_nick:
                 if chosen_nick:
-                    self.log_output.append(f"🎯 [TikTok] Tên nick ngẫu nhiên: '{chosen_nick}'")
+                    self.log_output.append(f"🎯 [TikTok] Tên nick ngẫu nhiên: '{chosen_nick}' | Username dự kiến: '{chosen_username}'")
                 else:
                     self.log_output.append("ℹ️ [TikTok] File nicknames.txt trống, không đổi tên.")
 
@@ -7008,7 +7236,11 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                     if not remote_address.startswith(("http://", "https://")):
                         remote_address = f"http://{remote_address}"
 
-                    self.run_tiktok_profile_update(remote_address, chosen_nick, chosen_avatar, profile_id=target.get('id'), api_url=api)
+                    self.run_tiktok_profile_update(
+                        remote_address, chosen_nick, chosen_avatar,
+                        profile_id=target.get('id'), api_url=api,
+                        account_email=cur_account_email, chosen_username=chosen_username
+                    )
                 except Exception as ex:
                     self.background_log_signal.emit(f"❌ [Đổi Tên+Avatar] Lỗi: {str(ex)}")
 
