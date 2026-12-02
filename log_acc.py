@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.3"
+APP_VERSION = "1.5.4"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -5830,8 +5830,55 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         else:
             self.background_log_signal.emit("⚠️ [TikTok] Chưa hoàn tất đăng nhập tự động -> Giữ nguyên cửa sổ GPM Chrome để bạn kiểm tra.")
 
+    def _human_move_and_click(self, page, locator):
+        """Di chuột mượt theo quỹ đạo ngẫu nhiên tới phần tử và click tự nhiên như người thật."""
+        try:
+            locator.scroll_into_view_if_needed(timeout=2000)
+        except Exception:
+            pass
+        box = None
+        try:
+            box = locator.bounding_box()
+        except Exception:
+            box = None
+        if box and box.get("width", 0) > 2 and box.get("height", 0) > 2:
+            tx = box["x"] + box["width"] * random.uniform(0.28, 0.72)
+            ty = box["y"] + box["height"] * random.uniform(0.28, 0.72)
+            try:
+                page.mouse.move(tx, ty, steps=random.randint(10, 18))
+                time.sleep(random.uniform(0.10, 0.24))
+                page.mouse.down()
+                time.sleep(random.uniform(0.04, 0.11))
+                page.mouse.up()
+                return True
+            except Exception:
+                pass
+        try:
+            locator.click(timeout=2500)
+            return True
+        except Exception:
+            return False
+
+    def _human_type_text(self, page, locator, text):
+        """Click vào ô nhập như người thật, xóa cũ và gõ từng phím với độ trễ ngẫu nhiên (đủ event keydown/input/keyup)."""
+        self._human_move_and_click(page, locator)
+        time.sleep(random.uniform(0.18, 0.38))
+        try:
+            existing = locator.input_value(timeout=500)
+            if existing:
+                page.keyboard.press("Control+A")
+                time.sleep(random.uniform(0.06, 0.14))
+                page.keyboard.press("Backspace")
+                time.sleep(random.uniform(0.10, 0.22))
+        except Exception:
+            pass
+        for idx, ch in enumerate(str(text or "")):
+            page.keyboard.type(ch, delay=random.randint(35, 95))
+            if idx > 0 and idx % random.randint(6, 10) == 0:
+                time.sleep(random.uniform(0.06, 0.16))
+
     def _fill_tiktok_otp_box(self, target_tab, otp_code):
-        """Điền 6 số OTP vào ô mã xác minh trên TikTok (hỗ trợ cả 1 ô liền hoặc 6 ô rời)."""
+        """Điền 6 số OTP vào ô mã xác minh trên TikTok theo thao tác người thật."""
         otp_sel = (
             'input[placeholder*="6-digit" i], input[placeholder*="code" i], input[placeholder*="mã" i], '
             'input[autocomplete="one-time-code"], div[class*="code-input" i] input, div[data-e2e*="code" i] input'
@@ -5839,19 +5886,17 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         loc = target_tab.locator(otp_sel)
         cnt = loc.count()
         if cnt >= 6:
-            loc.first.click(force=True, timeout=2000)
-            target_tab.wait_for_timeout(200)
-            target_tab.keyboard.type(str(otp_code), delay=90)
+            self._human_move_and_click(target_tab, loc.first)
+            time.sleep(random.uniform(0.20, 0.40))
+            for d in str(otp_code):
+                target_tab.keyboard.type(d, delay=random.randint(75, 155))
         elif cnt > 0:
-            inp = loc.first
-            inp.click(force=True, timeout=2000)
-            target_tab.wait_for_timeout(200)
-            inp.fill("")
-            inp.fill(str(otp_code))
+            self._human_type_text(target_tab, loc.first, str(otp_code))
         else:
-            target_tab.keyboard.type(str(otp_code), delay=90)
+            for d in str(otp_code):
+                target_tab.keyboard.type(d, delay=random.randint(75, 155))
 
-        target_tab.wait_for_timeout(500)
+        time.sleep(random.uniform(0.65, 1.15))
         for btn_sel in [
             'button[data-e2e="login-button"]',
             'button[type="submit"]',
@@ -5864,7 +5909,7 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             try:
                 b = target_tab.locator(btn_sel).first
                 if b.count() > 0 and b.is_visible(timeout=300) and b.is_enabled():
-                    b.click(timeout=2000, force=True)
+                    self._human_move_and_click(target_tab, b)
                     return
             except Exception:
                 pass
@@ -5935,26 +5980,32 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             diagnose_and_assist_tiktok_sync(target_tab, "Không thấy ô nhập Email+MK", sig)
             return "failed"
 
-        self.background_log_signal.emit(f"✍️ [TikTok Email] Đang điền Email '{tiktok_email}' và Mật khẩu TikTok...")
+        self.background_log_signal.emit(f"✍️ [TikTok Email] Đang thao tác tự nhiên điền Email '{tiktok_email}' và Mật khẩu TikTok...")
+        # Di chuột tự nhiên trên trang và nghỉ nhẹ giống người thật đang nhìn form
+        try:
+            target_tab.mouse.move(random.randint(380, 620), random.randint(210, 320), steps=random.randint(8, 14))
+        except Exception:
+            pass
+        if self.wait_if_paused_or_stopped(random.uniform(0.9, 1.5)):
+            return None
+
         em_inp = target_tab.locator(email_sel).first
         pw_inp = target_tab.locator(pass_sel).first
-        em_inp.click(force=True, timeout=2000)
-        em_inp.fill("")
-        em_inp.fill(tiktok_email)
-        target_tab.wait_for_timeout(300)
-        pw_inp.click(force=True, timeout=2000)
-        pw_inp.fill("")
-        pw_inp.fill(tiktok_pass)
-        target_tab.wait_for_timeout(500)
+        self._human_type_text(target_tab, em_inp, tiktok_email)
+        if self.wait_if_paused_or_stopped(random.uniform(0.75, 1.35)):
+            return None
+        self._human_type_text(target_tab, pw_inp, tiktok_pass)
+        if self.wait_if_paused_or_stopped(random.uniform(0.9, 1.6)):
+            return None
 
         clicked_login = False
         for btn_sel in ['button[data-e2e="login-button"]', 'button[type="submit"]', 'button:has-text("Log in")', 'button:has-text("Đăng nhập")']:
             try:
                 btn = target_tab.locator(btn_sel).first
-                if btn.count() > 0 and btn.is_visible(timeout=300):
-                    btn.click(timeout=2500, force=True)
-                    clicked_login = True
-                    break
+                if btn.count() > 0 and btn.is_visible(timeout=300) and btn.is_enabled():
+                    if self._human_move_and_click(target_tab, btn):
+                        clicked_login = True
+                        break
             except Exception:
                 pass
         if not clicked_login:
