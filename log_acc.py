@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.8"
+APP_VERSION = "1.5.9"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -6567,12 +6567,6 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
 
             response = requests.get(
                 f"{api_url}/profiles/start/{target['id']}",
-                params={
-                    "addination_args": "--mute-audio",
-                    "additional_args": "--mute-audio",
-                    "args": "--mute-audio",
-                    "custom_args": "--mute-audio"
-                },
                 timeout=30
             )
             response.raise_for_status()
@@ -7284,12 +7278,6 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                         set_gpm_profile_mute_site(target.get("profile_path"))
                     start_res = requests.get(
                         f"{api}/profiles/start/{target['id']}",
-                        params={
-                            "addination_args": "--mute-audio",
-                            "additional_args": "--mute-audio",
-                            "args": "--mute-audio",
-                            "custom_args": "--mute-audio"
-                        },
                         timeout=30
                     )
                     start_res.raise_for_status()
