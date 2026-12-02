@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.7"
+APP_VERSION = "1.5.8"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -4209,6 +4209,7 @@ class MainWindow(QWidget):
         self.account_gpm_map = {}
         self.gemini_watch_enabled = False
         self.gemini_auto_patch_on_fail = False
+        self.user_record_running = False
         self.global_stop_event = threading.Event()
         self.global_pause_event = threading.Event()
         self.global_pause_event.set()
@@ -7797,6 +7798,106 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                 self.background_log_signal.emit("🛠️ [Gemini Auto-Patch] Đang tự động gửi HTML thật vừa chụp cho Antigravity CLI vá code...")
                 self.trigger_gemini_self_patch(user_note=f"Tự vá lỗi từ Watch Mode tại '{stage_name}': {reason}")
 
+    def toggle_record_user_session(self):
+        """Ghi lại toàn bộ thao tác tay của người dùng trên GPM Chrome (URL, click, paste, API response) để Gemini học đúng 100%."""
+        if self.user_record_running:
+            self.user_record_running = False
+            self.log_output.append("🛑 [Theo Dõi Làm Tay] Đang dừng ghi phiên thao tác của bạn...")
+            return
+
+        profile_name = self.gpm_profile_input.text().strip()
+        api_url = (self.gpm_api_input.text().strip() or "http://127.0.0.1:13600/api/v3").rstrip("/")
+        self.user_record_running = True
+        self.global_stop_event.clear()
+        self.log_output.append(
+            f"🎥 [Theo Dõi Làm Tay] Đang gắn bộ ghi vào GPM ({profile_name or 'đang mở'})...\n"
+            "👉 Bạn hãy tự tay mở TikTok / đăng nhập / đổi thông tin như bình thường. Tool KHÔNG tự bấm gì cả! Khi xong bấm STOP (hoặc bấm lại nút này)."
+        )
+
+        def _run_rec():
+            trace_path = os.path.join(APP_DIR, "gemini_user_session_trace.json")
+            events = []
+            try:
+                t_api, t_pid = (self.active_gpm_profile[0].rstrip("/"), self.active_gpm_profile[1]) if self.active_gpm_profile else (api_url, None)
+                if not t_pid and profile_name:
+                    p_obj = find_gpm_profile(t_api, profile_name)
+                    if p_obj:
+                        t_pid = p_obj.get("id")
+                if not t_pid:
+                    self.background_log_signal.emit("⚠️ [Theo Dõi Làm Tay] Chưa tìm thấy profile GPM nào. Hãy nhập đúng Profile GPM!")
+                    return
+
+                sr = requests.get(f"{t_api}/profiles/start/{t_pid}", timeout=15).json()
+                raddr = (sr.get("data") or {}).get("remote_debugging_address")
+                if not raddr:
+                    self.background_log_signal.emit("⚠️ [Theo Dõi Làm Tay] GPM không trả về cổng CDP.")
+                    return
+                if not raddr.startswith(("http://", "https://")):
+                    raddr = f"http://{raddr}"
+
+                patch_playwright_driver()
+                from playwright.sync_api import sync_playwright
+                with sync_playwright() as p:
+                    br = p.chromium.connect_over_cdp(raddr, timeout=6000)
+                    if not br.contexts:
+                        return
+                    ctx = br.contexts[0]
+                    pgs = [pg for pg in ctx.pages if not pg.is_closed() and "chrome-extension://" not in pg.url.lower()]
+                    tab = next((pg for pg in pgs if "tiktok.com" in pg.url.lower()), pgs[0] if pgs else ctx.new_page())
+
+                    def _log_ev(kind, detail):
+                        ev = {"t": round(time.time(), 2), "kind": kind, "detail": detail}
+                        events.append(ev)
+                        if kind in ("nav", "api", "action"):
+                            self.background_log_signal.emit(f"🎥 [{kind.upper()}] {str(detail)[:140]}")
+
+                    def _on_resp(resp):
+                        try:
+                            u = resp.url or ""
+                            if "/passport/" in u or "login" in u.lower() or "update_user_info" in u.lower():
+                                body_txt = ""
+                                try:
+                                    body_txt = resp.text()[:300]
+                                except Exception:
+                                    pass
+                                _log_ev("api", f"{resp.status} {u.split('?')[0]} -> {body_txt}")
+                        except Exception:
+                            pass
+
+                    tab.on("response", _on_resp)
+                    tab.on("framenavigated", lambda fr: _log_ev("nav", fr.url) if fr == tab.main_frame else None)
+                    try:
+                        tab.expose_function("__gyRecordEvent", lambda kind, info: _log_ev("action", f"{kind}: {info}"))
+                        tab.add_init_script("""
+                            window.addEventListener('click', (e) => {
+                                try { window.__gyRecordEvent('click', (e.target.tagName||'') + ' ' + (e.target.getAttribute('data-e2e')||e.target.placeholder||e.target.innerText||'').slice(0,40)); } catch(_){}
+                            }, true);
+                            window.addEventListener('paste', (e) => {
+                                try { window.__gyRecordEvent('paste', (e.target.tagName||'') + ' ' + (e.target.placeholder||e.target.name||'')); } catch(_){}
+                            }, true);
+                        """)
+                    except Exception:
+                        pass
+
+                    self.background_log_signal.emit("✅ [Theo Dõi Làm Tay] Đã sẵn sàng ghi! Mời bạn thao tác trên GPM Chrome...")
+                    while self.user_record_running and not self.global_stop_event.is_set():
+                        try:
+                            tab.wait_for_timeout(500)
+                        except Exception:
+                            break
+            except Exception as ex:
+                self.background_log_signal.emit(f"⚠️ [Theo Dõi Làm Tay] Lỗi: {str(ex)[:120]}")
+            finally:
+                self.user_record_running = False
+                try:
+                    with open(trace_path, "w", encoding="utf-8") as f:
+                        json.dump(events, f, ensure_ascii=False, indent=2)
+                    self.background_log_signal.emit(f"💾 [Theo Dõi Làm Tay] Đã lưu {len(events)} bước thao tác vào gemini_user_session_trace.json!")
+                except Exception:
+                    pass
+
+        threading.Thread(target=_run_rec, daemon=True).start()
+
     def trigger_emergency_gemini_assist(self):
         """Kết nối ngay vào Chrome GPM đang mở, cho Gemini/Antigravity đọc DOM và bấm qua hoặc báo lỗi trang đang kẹt."""
         profile_name = self.gpm_profile_input.text().strip()
@@ -8008,6 +8109,10 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         btn_snap_html.setStyleSheet("padding: 9px 14px; background-color: #00796b; color: white; font-weight: bold; border-radius: 4px;")
         lay.addWidget(btn_snap_html)
 
+        btn_record_user = QPushButton("🎥 Theo Dõi Tôi Làm Tay (Ghi lại từng bước bạn đăng nhập & đổi thông tin)")
+        btn_record_user.setStyleSheet("padding: 10px 14px; background-color: #1565c0; color: white; font-weight: bold; border-radius: 4px;")
+        lay.addWidget(btn_record_user)
+
         fix_note_input = QLineEdit()
         fix_note_input.setPlaceholderText("Mô tả lỗi để AI tự sửa code & update (có thể để trống để AI tự đọc Log + GPM)")
         lay.addWidget(fix_note_input)
@@ -8081,8 +8186,14 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             dlg.accept()
             self.trigger_gemini_self_patch(user_note=note)
 
+        def _record_user():
+            _apply_watch_cfg()
+            dlg.accept()
+            self.toggle_record_user_session()
+
         btn_emergency.clicked.connect(_emergency)
         btn_snap_html.clicked.connect(_snap_html)
+        btn_record_user.clicked.connect(_record_user)
         btn_self_patch.clicked.connect(_self_patch)
 
         def _save():
