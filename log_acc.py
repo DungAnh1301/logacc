@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.9"
+APP_VERSION = "1.6.0"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -6170,24 +6170,42 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             pass
         dismiss_tiktok_popups(target_tab, self.background_log_signal)
 
-        # Kiểm tra đã login sẵn chưa
-        if target_tab.locator('a[data-e2e="nav-profile"], div[data-e2e="profile-icon"], img[class*="ImgAvatar"]').count() > 0:
-            self.background_log_signal.emit("ℹ️ [TikTok] Tài khoản đã đăng nhập sẵn trên profile GPM này!")
-            return "already_logged_in"
+        # Đợi tối đa 15s cho trang chủ tiktok.com render xong nút Log in (hoặc avatar nếu đã login)
+        top_login_sels = [
+            '#header-login-button',
+            'button[data-e2e="top-login-button"]',
+            'button[aria-label="Log in"]',
+            'button:has-text("Log in")',
+            'button:has-text("Đăng nhập")',
+        ]
+        for w_top in range(15):
+            if self.wait_if_paused_or_stopped():
+                return None
+            dismiss_tiktok_popups(target_tab, self.background_log_signal)
+            if target_tab.locator('a[data-e2e="nav-profile"], div[data-e2e="profile-icon"], img[class*="ImgAvatar"]').count() > 0:
+                self.background_log_signal.emit("ℹ️ [TikTok] Tài khoản đã đăng nhập sẵn trên profile GPM này!")
+                return "already_logged_in"
+            if target_tab.locator('input[type="password"]').count() > 0:
+                break
+            clicked_top = False
+            for top_login_sel in top_login_sels:
+                try:
+                    tl = target_tab.locator(top_login_sel).first
+                    if tl.count() > 0 and tl.is_visible(timeout=250):
+                        self.background_log_signal.emit("👆 [TikTok Email] Đã thấy nút 'Log in' trên trang chủ -> Bấm mở bảng đăng nhập...")
+                        self._human_move_and_click(target_tab, tl)
+                        self.wait_if_paused_or_stopped(random.uniform(1.6, 2.5))
+                        clicked_top = True
+                        break
+                except Exception:
+                    pass
+            if clicked_top:
+                break
+            if self.wait_if_paused_or_stopped(1):
+                return None
 
-        # Bấm nút Log in trên trang chủ (giống thao tác người thật thay vì vào thẳng URL login)
-        for top_login_sel in ['#header-login-button', 'button[data-e2e="top-login-button"]', 'button[aria-label="Log in"]', 'button:has-text("Log in")', 'button:has-text("Đăng nhập")']:
-            try:
-                tl = target_tab.locator(top_login_sel).first
-                if tl.count() > 0 and tl.is_visible(timeout=400):
-                    self._human_move_and_click(target_tab, tl)
-                    self.wait_if_paused_or_stopped(random.uniform(1.5, 2.5))
-                    break
-            except Exception:
-                pass
-
-        # Nếu chưa mở ra form -> chọn 'Use phone / email / username' -> 'Log in with email or username'
-        for step_click in range(3):
+        # Chọn 'Use phone / email / username' -> 'Log in with email or username' ngay trong modal (TUYỆT ĐỐI KHÔNG goto thẳng /login/phone-or-email/email)
+        for step_click in range(5):
             if target_tab.locator('input[type="password"]').count() > 0:
                 break
             clicked_channel = False
@@ -6198,29 +6216,20 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                 'a[href*="/login/phone-or-email/email"]',
                 'a:has-text("Log in with email or username")',
                 'a:has-text("Đăng nhập bằng email")',
+                'a:has-text("Log in with email")',
             ]:
                 try:
                     sw = target_tab.locator(ch_sel).first
                     if sw.count() > 0 and sw.is_visible(timeout=300):
                         self._human_move_and_click(target_tab, sw)
-                        self.wait_if_paused_or_stopped(random.uniform(1.0, 1.8))
+                        self.wait_if_paused_or_stopped(random.uniform(1.2, 2.0))
                         clicked_channel = True
                         break
                 except Exception:
                     pass
             if not clicked_channel:
-                break
-
-        # Fallback nếu trang chủ chưa mở được modal form
-        if target_tab.locator('input[type="password"]').count() == 0:
-            login_url = "https://www.tiktok.com/login/phone-or-email/email"
-            self.background_log_signal.emit(f"🌐 [TikTok Email] Chuyển tiếp sang form Email: {login_url}")
-            try:
-                target_tab.goto(login_url, wait_until="domcontentloaded", timeout=60000)
-            except Exception:
-                pass
-            if self.wait_if_paused_or_stopped(2.5):
-                return None
+                if self.wait_if_paused_or_stopped(1):
+                    return None
 
         email_sel = 'input[name="username"], input[placeholder*="Email" i], input[type="email"], input[autocomplete="username"]'
         pass_sel = 'input[type="password"], input[placeholder*="Password" i], input[placeholder*="Mật khẩu" i]'
