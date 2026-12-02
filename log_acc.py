@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.5"
+APP_VERSION = "1.5.6"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -4207,6 +4207,8 @@ class MainWindow(QWidget):
         self._auto_advance_after_profile_update = False
         self.active_gpm_profile = None
         self.account_gpm_map = {}
+        self.gemini_watch_enabled = False
+        self.gemini_auto_patch_on_fail = False
         self.global_stop_event = threading.Event()
         self.global_pause_event = threading.Event()
         self.global_pause_event.set()
@@ -4861,6 +4863,10 @@ class MainWindow(QWidget):
         cur_raw = self.get_current_raw_account()
         if cur_raw:
             self._sync_gpm_for_account(cur_raw)
+        if cfg:
+            self.gemini_watch_enabled = bool(cfg.get("gemini_watch_enabled", False))
+            self.gemini_auto_patch_on_fail = bool(cfg.get("gemini_auto_patch_on_fail", False))
+            self._update_gemini_btn_style()
 
         # Nếu Profile GPM vẫn đang trống, tự động nhận diện profile có sẵn từ GPM API
         if not self.gpm_profile_input.text().strip():
@@ -5802,6 +5808,8 @@ class MainWindow(QWidget):
                             error_reasons.append(f"Chưa đổi được Username '{chosen_username}'")
                         reason_str = ", ".join(error_reasons) if error_reasons else "Thông tin chưa cập nhật"
                         self.background_log_signal.emit(f"❌ [TikTok] ĐỔI THÔNG TIN THẤT BẠI: {reason_str}.")
+                        if self.gemini_watch_enabled:
+                            self._capture_tiktok_html_for_gemini(target_page, "Đổi Avatar/Tên/Username thất bại", reason_str, run_ai=True)
                         self.background_log_signal.emit("⚠️ [TikTok] GIỮ NGUYÊN TRÌNH DUYỆT CHROME để bạn kiểm tra, KHÔNG đóng Chrome!")
 
             except Exception as ex:
@@ -6327,6 +6335,8 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                 max_hit = self._is_tiktok_max_attempts(target_tab)
                 if max_hit:
                     self.background_log_signal.emit(f"⚠️ [TikTok Rate-Limit] Phát hiện '{max_hit}' -> Sẽ tắt Chrome và đổi sang VPN US khác ngay!")
+                    if self.gemini_watch_enabled:
+                        self._capture_tiktok_html_for_gemini(target_tab, "Login Email+OTP bị Rate-Limit", max_hit, run_ai=False)
                     return "retry_vpn"
 
                 # 1. Phát hiện Captcha -> báo rõ lên Log để người dùng kéo/giải tay trên GPM, KHÔNG tự giải/bypass
@@ -7676,6 +7686,60 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         if not has_updated:
             self.btn_update.setEnabled(True)
 
+    def _update_gemini_btn_style(self):
+        if getattr(self, "gemini_watch_enabled", False):
+            self.btn_gemini_cli.setText("👁️ Gemini: ĐANG THEO DÕI")
+            self.btn_gemini_cli.setStyleSheet("padding: 10px; background-color: #00695c; color: #ffeb3b; border-radius: 4px; font-weight: bold;")
+        else:
+            self.btn_gemini_cli.setText("🤖 Gemini CLI")
+            self.btn_gemini_cli.setStyleSheet("padding: 10px; background-color: #4a148c; color: white; border-radius: 4px; font-weight: bold;")
+
+    def _capture_tiktok_html_for_gemini(self, page, stage_name, reason="", run_ai=True):
+        """Chụp HTML thật của form/popup TikTok đang mở, lưu vào gemini_watch_trace.json và gọi Gemini theo dõi phân tích."""
+        trace_path = os.path.join(APP_DIR, "gemini_watch_trace.json")
+        snap = None
+        try:
+            snap = page.evaluate("""() => {
+                const dlg = document.querySelector('div[data-e2e="edit-profile-popup"], div[aria-label="Edit profile"], form, div[role="dialog"]');
+                const rawHtml = (dlg ? dlg.outerHTML : (document.body ? document.body.innerHTML : '')).slice(0, 4500);
+                const inputs = Array.from(document.querySelectorAll('input, button')).slice(0, 35).map(e => ({
+                    tag: e.tagName.toLowerCase(),
+                    type: e.getAttribute('type') || '',
+                    id: e.id || '',
+                    e2e: e.getAttribute('data-e2e') || '',
+                    placeholder: e.getAttribute('placeholder') || '',
+                    disabled: !!e.disabled,
+                    text: (e.innerText || e.value || '').trim().slice(0, 60)
+                }));
+                return {
+                    url: location.href.slice(0, 200),
+                    title: document.title || '',
+                    visible_text: (document.body ? document.body.innerText : '').trim().slice(0, 1200),
+                    inputs_buttons: inputs,
+                    html_snippet: rawHtml
+                };
+            }""")
+            record = {
+                "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "stage": stage_name,
+                "reason": reason,
+                "snapshot": snap,
+            }
+            with open(trace_path, "w", encoding="utf-8") as f:
+                json.dump(record, f, ensure_ascii=False, indent=2)
+            self.background_log_signal.emit(f"👁️ [Gemini Theo Dõi] Đã chụp HTML thật tại bước '{stage_name}' -> lưu vào gemini_watch_trace.json")
+        except Exception as e:
+            self.background_log_signal.emit(f"⚠️ [Gemini Theo Dõi] Không chụp được HTML: {str(e)[:80]}")
+
+        if run_ai and page:
+            class _WSig:
+                def __init__(self, fn): self.emit = fn
+            wsig = _WSig(self.background_log_signal.emit)
+            res = diagnose_and_assist_tiktok_sync(page, f"Theo dõi: {stage_name} ({reason})", wsig)
+            if self.gemini_auto_patch_on_fail and res and res.get("action") in ("error", "wait"):
+                self.background_log_signal.emit("🛠️ [Gemini Auto-Patch] Đang tự động gửi HTML thật vừa chụp cho Antigravity CLI vá code...")
+                self.trigger_gemini_self_patch(user_note=f"Tự vá lỗi từ Watch Mode tại '{stage_name}': {reason}")
+
     def trigger_emergency_gemini_assist(self):
         """Kết nối ngay vào Chrome GPM đang mở, cho Gemini/Antigravity đọc DOM và bấm qua hoặc báo lỗi trang đang kẹt."""
         profile_name = self.gpm_profile_input.text().strip()
@@ -7869,9 +7933,23 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         key_input.setPlaceholderText("AIzaSy... (Để trống sẽ tự động dùng Antigravity CLI agy.exe)")
         lay.addWidget(key_input)
 
+        cb_watch = QCheckBox("👁️ Bật Gemini Theo Dõi Lượt Chạy (Tự chụp HTML thật & chẩn đoán khi kẹt/lỗi)")
+        cb_watch.setChecked(bool(self.gemini_watch_enabled))
+        cb_watch.setStyleSheet("color: #80cbc4; font-weight: bold; margin-top: 4px;")
+        lay.addWidget(cb_watch)
+
+        cb_auto_patch = QCheckBox("🛠️ Tự động sửa code & đẩy bản mới lên GitHub nếu gặp lỗi HTML/Selector")
+        cb_auto_patch.setChecked(bool(self.gemini_auto_patch_on_fail))
+        cb_auto_patch.setStyleSheet("color: #ffcc80; font-weight: bold;")
+        lay.addWidget(cb_auto_patch)
+
         btn_emergency = QPushButton("🚨 GỌI GEMINI KHẨN CẤP (Xử lý trang GPM đang bị kẹt ngay)")
         btn_emergency.setStyleSheet("padding: 11px 14px; background-color: #d32f2f; color: white; font-weight: bold; border-radius: 4px; font-size: 10.5pt;")
         lay.addWidget(btn_emergency)
+
+        btn_snap_html = QPushButton("📸 Chụp HTML GPM Hiện Tại Cho Gemini Kiểm Tra")
+        btn_snap_html.setStyleSheet("padding: 9px 14px; background-color: #00796b; color: white; font-weight: bold; border-radius: 4px;")
+        lay.addWidget(btn_snap_html)
 
         fix_note_input = QLineEdit()
         fix_note_input.setPlaceholderText("Mô tả lỗi để AI tự sửa code & update (có thể để trống để AI tự đọc Log + GPM)")
@@ -7891,30 +7969,70 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         btn_open_agy = QPushButton("🖥️ Mở AGY CLI")
         btn_open_agy.setStyleSheet("padding: 8px 14px; background-color: #4a148c; color: white; font-weight: bold; border-radius: 4px;")
 
-        def _emergency():
+        def _apply_watch_cfg():
+            self.gemini_watch_enabled = cb_watch.isChecked()
+            self.gemini_auto_patch_on_fail = cb_auto_patch.isChecked()
+            self._update_gemini_btn_style()
             cfg = load_gui_config()
             cfg["gemini_api_key"] = key_input.text().strip()
+            cfg["gemini_watch_enabled"] = self.gemini_watch_enabled
+            cfg["gemini_auto_patch_on_fail"] = self.gemini_auto_patch_on_fail
             save_gui_config(cfg)
+
+        def _emergency():
+            _apply_watch_cfg()
             dlg.accept()
             self.trigger_emergency_gemini_assist()
 
+        def _snap_html():
+            _apply_watch_cfg()
+            dlg.accept()
+            self.log_output.append("📸 [Gemini Theo Dõi] Đang kết nối GPM Chrome để chụp HTML thật...")
+            def _run_snap():
+                try:
+                    t_api = (self.gpm_api_input.text().strip() or "http://127.0.0.1:13600/api/v3").rstrip("/")
+                    t_pid = self.active_gpm_profile[1] if self.active_gpm_profile else None
+                    if not t_pid and self.gpm_profile_input.text().strip():
+                        p_obj = find_gpm_profile(t_api, self.gpm_profile_input.text().strip())
+                        if p_obj:
+                            t_pid = p_obj.get("id")
+                    if not t_pid:
+                        self.background_log_signal.emit("⚠️ Chưa tìm thấy profile GPM đang mở để chụp HTML.")
+                        return
+                    sr = requests.get(f"{t_api}/profiles/start/{t_pid}", timeout=10).json()
+                    raddr = (sr.get("data") or {}).get("remote_debugging_address")
+                    if not raddr:
+                        self.background_log_signal.emit("⚠️ GPM không trả về cổng CDP.")
+                        return
+                    if not raddr.startswith(("http://", "https://")):
+                        raddr = f"http://{raddr}"
+                    patch_playwright_driver()
+                    from playwright.sync_api import sync_playwright
+                    with sync_playwright() as p:
+                        br = p.chromium.connect_over_cdp(raddr, timeout=5000)
+                        pgs = [pg for pg in br.contexts[0].pages if not pg.is_closed() and "chrome-extension://" not in pg.url.lower()] if br.contexts else []
+                        tab = next((pg for pg in pgs if "tiktok.com" in pg.url.lower()), pgs[0] if pgs else None)
+                        if tab:
+                            self._capture_tiktok_html_for_gemini(tab, "Chụp thủ công theo yêu cầu", "Kiểm tra HTML thực tế", run_ai=True)
+                except Exception as ex:
+                    self.background_log_signal.emit(f"⚠️ Lỗi chụp HTML: {str(ex)[:100]}")
+            threading.Thread(target=_run_snap, daemon=True).start()
+
         def _self_patch():
-            cfg = load_gui_config()
-            cfg["gemini_api_key"] = key_input.text().strip()
-            save_gui_config(cfg)
+            _apply_watch_cfg()
             note = fix_note_input.text().strip()
             dlg.accept()
             self.trigger_gemini_self_patch(user_note=note)
 
         btn_emergency.clicked.connect(_emergency)
+        btn_snap_html.clicked.connect(_snap_html)
         btn_self_patch.clicked.connect(_self_patch)
 
         def _save():
-            cfg = load_gui_config()
-            cfg["gemini_api_key"] = key_input.text().strip()
-            save_gui_config(cfg)
+            _apply_watch_cfg()
             _, _, new_detail = check_gemini_cli_auth_status()
-            self.log_output.append(f"💾 [AI Fallback] Đã lưu cấu hình! ({new_detail})")
+            st_watch = "ĐANG BẬT THEO DÕI" if self.gemini_watch_enabled else "Tắt"
+            self.log_output.append(f"💾 [AI Fallback] Đã lưu cấu hình! ({new_detail} | Theo dõi: {st_watch})")
             dlg.accept()
 
         def _test():
