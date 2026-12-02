@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.5.6"
+APP_VERSION = "1.5.7"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -6153,21 +6153,73 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             pass
 
     def _submit_tiktok_email_credentials(self, target_tab, tiktok_email, tiktok_pass, sig):
-        """Mở form đăng nhập Email của TikTok, điền Email + Mật khẩu và bấm Log in."""
-        login_url = "https://www.tiktok.com/login/phone-or-email/email"
-        self.background_log_signal.emit(f"🌐 [TikTok Email] Đang mở trang đăng nhập Email: {login_url}")
+        """Mở trang chủ TikTok lấy cookie tự nhiên (ttwid/msToken) rồi bấm Log in -> Email + Mật khẩu."""
+        self.background_log_signal.emit("🌐 [TikTok Email] Đang vào trang chủ https://www.tiktok.com/ để lấy cookie tự nhiên (tránh Maximum)...")
         try:
-            target_tab.goto(login_url, wait_until="domcontentloaded", timeout=60000)
+            if "tiktok.com" not in (target_tab.url or "").lower():
+                target_tab.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=60000)
         except Exception as ge:
-            self.background_log_signal.emit(f"⚠️ [TikTok Email] Ghi chú tải URL: {ge}")
+            self.background_log_signal.emit(f"⚠️ [TikTok Email] Ghi chú tải trang chủ: {ge}")
 
-        if self.wait_if_paused_or_stopped(3):
+        if self.wait_if_paused_or_stopped(random.uniform(3.2, 4.5)):
             return None
         try:
             target_tab.bring_to_front()
         except Exception:
             pass
         dismiss_tiktok_popups(target_tab, self.background_log_signal)
+
+        # Kiểm tra đã login sẵn chưa
+        if target_tab.locator('a[data-e2e="nav-profile"], div[data-e2e="profile-icon"], img[class*="ImgAvatar"]').count() > 0:
+            self.background_log_signal.emit("ℹ️ [TikTok] Tài khoản đã đăng nhập sẵn trên profile GPM này!")
+            return "already_logged_in"
+
+        # Bấm nút Log in trên trang chủ (giống thao tác người thật thay vì vào thẳng URL login)
+        for top_login_sel in ['#header-login-button', 'button[data-e2e="top-login-button"]', 'button[aria-label="Log in"]', 'button:has-text("Log in")', 'button:has-text("Đăng nhập")']:
+            try:
+                tl = target_tab.locator(top_login_sel).first
+                if tl.count() > 0 and tl.is_visible(timeout=400):
+                    self._human_move_and_click(target_tab, tl)
+                    self.wait_if_paused_or_stopped(random.uniform(1.5, 2.5))
+                    break
+            except Exception:
+                pass
+
+        # Nếu chưa mở ra form -> chọn 'Use phone / email / username' -> 'Log in with email or username'
+        for step_click in range(3):
+            if target_tab.locator('input[type="password"]').count() > 0:
+                break
+            clicked_channel = False
+            for ch_sel in [
+                '[data-e2e="channel-item"]:has-text("Use phone / email / username")',
+                '[data-e2e="channel-item"]:has-text("Sử dụng số điện thoại")',
+                'div[role="link"]:has-text("Use phone / email / username")',
+                'a[href*="/login/phone-or-email/email"]',
+                'a:has-text("Log in with email or username")',
+                'a:has-text("Đăng nhập bằng email")',
+            ]:
+                try:
+                    sw = target_tab.locator(ch_sel).first
+                    if sw.count() > 0 and sw.is_visible(timeout=300):
+                        self._human_move_and_click(target_tab, sw)
+                        self.wait_if_paused_or_stopped(random.uniform(1.0, 1.8))
+                        clicked_channel = True
+                        break
+                except Exception:
+                    pass
+            if not clicked_channel:
+                break
+
+        # Fallback nếu trang chủ chưa mở được modal form
+        if target_tab.locator('input[type="password"]').count() == 0:
+            login_url = "https://www.tiktok.com/login/phone-or-email/email"
+            self.background_log_signal.emit(f"🌐 [TikTok Email] Chuyển tiếp sang form Email: {login_url}")
+            try:
+                target_tab.goto(login_url, wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                pass
+            if self.wait_if_paused_or_stopped(2.5):
+                return None
 
         email_sel = 'input[name="username"], input[placeholder*="Email" i], input[type="email"], input[autocomplete="username"]'
         pass_sel = 'input[type="password"], input[placeholder*="Password" i], input[placeholder*="Mật khẩu" i]'
@@ -6590,7 +6642,27 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                             if not target_tab:
                                 target_tab = context.new_page()
 
-                        # 2. Cài đặt script Mute vĩnh viễn và triệt để TRƯỚC KHI nạp trang tiktok.com
+                        # NHÁNH MỚI: CHẾ ĐỘ ĐĂNG NHẬP TIKTOK BẰNG EMAIL + MẬT KHẨU + OTP HOTMAIL (+ AI CHẨN ĐOÁN)
+                        # Không tiêm add_init_script / AudioContext / set_viewport_size để giữ nguyên 100% vân tay gốc của GPM!
+                        if login_mode == "email_otp":
+                            try:
+                                target_tab.bring_to_front()
+                            except Exception:
+                                pass
+                            login_ok = self._login_tiktok_email_otp_on_tab(
+                                target_tab, tiktok_email, account_password, oauth_recovery_str
+                            )
+                            if login_ok is None:
+                                return None
+                            if login_ok == "retry_vpn":
+                                self._close_gpm_for_vpn_retry(browser, target, api_url)
+                                return "retry_vpn"
+                            self._finish_tiktok_post_login(
+                                target_tab, browser, target, api_url, bool(login_ok), auto_advance=True
+                            )
+                            return "done"
+
+                        # 2. Cài đặt script Mute vĩnh viễn và triệt để TRƯỚC KHI nạp trang tiktok.com (dành cho luồng QR)
                         mute_init_script = '''(() => {
                             // Mute mặc định tất cả media element ngay khi khởi tạo
                             try {
@@ -6699,21 +6771,6 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                             target_tab.set_viewport_size({"width": 1280, "height": 800})
                         except Exception:
                             pass
-
-                        # NHÁNH MỚI: CHẾ ĐỘ ĐĂNG NHẬP TIKTOK BẰNG EMAIL + MẬT KHẨU + OTP HOTMAIL (+ AI CHẨN ĐOÁN)
-                        if login_mode == "email_otp":
-                            login_ok = self._login_tiktok_email_otp_on_tab(
-                                target_tab, tiktok_email, account_password, oauth_recovery_str
-                            )
-                            if login_ok is None:
-                                return None
-                            if login_ok == "retry_vpn":
-                                self._close_gpm_for_vpn_retry(browser, target, api_url)
-                                return "retry_vpn"
-                            self._finish_tiktok_post_login(
-                                target_tab, browser, target, api_url, bool(login_ok), auto_advance=True
-                            )
-                            return "done"
 
                         # 4. MỞ TRỰC TIẾP TRANG QR CODE CỦA TIKTOK KHI ĐÃ CÀI ĐẶT TẮT TIẾNG TỪ ĐẦU
                         self.background_log_signal.emit("🔇 [TikTok] Đã kích hoạt chế độ Tắt tiếng (Mute) ngay từ đầu. Đang nạp trực tiếp https://www.tiktok.com/login/qrcode...")
