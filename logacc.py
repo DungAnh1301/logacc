@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -6525,6 +6525,117 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
         diagnose_and_assist_tiktok_sync(target_tab, "Hết thời gian chờ đăng nhập", sig)
         return False
 
+    def _run_clean_no_cdp_email_otp_login(self, remote_address, target, api_url, tiktok_email, account_password, oauth_recovery_str):
+        """
+        Chế độ SẠCH 0% Playwright CDP lúc đăng nhập TikTok để thoát 100% lỗi Maximum:
+        - Chỉ mở trang chủ https://www.tiktok.com/ qua HTTP /json/new (không gắn debugger Runtime.enable).
+        - Tự động quét OTP Hotmail ngầm & copy sẵn vào Clipboard khi thấy bạn vào màn hình Login.
+        - Tự động theo dõi /json/list (HTTP thuần): khi thấy đã vào được nick -> tự nối tiếp Đổi Avatar + Tên + Username!
+        """
+        class _LogSig:
+            def __init__(self, emit_fn):
+                self.emit = emit_fn
+        sig = _LogSig(self.background_log_signal.emit)
+
+        # 1. Mở trang chủ tiktok.com qua HTTP /json/new (0% Playwright, 0% Runtime.enable)
+        opened_clean = False
+        for _ in range(10):
+            if self.wait_if_paused_or_stopped():
+                return None
+            try:
+                tabs = requests.get(f"{remote_address}/json/list", timeout=2).json()
+                if any("tiktok.com" in (t.get("url") or "").lower() for t in tabs):
+                    opened_clean = True
+                    break
+                r_new = requests.put(f"{remote_address}/json/new?https://www.tiktok.com/", timeout=3)
+                if r_new.status_code == 200:
+                    opened_clean = True
+                    break
+            except Exception:
+                time.sleep(0.8)
+
+        self.background_log_signal.emit(
+            "🛡️ [Chế độ Sạch 0% CDP] Đã mở sạch Chrome GPM & trang chủ tiktok.com (không gắn Playwright để tránh 100% lỗi Maximum)!"
+        )
+        self.background_log_signal.emit(
+            f"📋 Thông tin đăng nhập: Email = {tiktok_email} | MK TikTok = {account_password}"
+        )
+        self.background_log_signal.emit(
+            "👉 Bạn bấm 'Log in' → chọn 'Use phone / email / username' → 'Log in with email or username' rồi dán Email + MK (dùng nút Copy Email / Copy Mật Khẩu trên tool)."
+        )
+
+        saw_login_url = False
+        otp_watcher_started = False
+        logged_in_confirmed = False
+
+        def _watch_tiktok_otp():
+            if not oauth_recovery_str:
+                return
+            self.background_log_signal.emit("📩 [OTP Ngầm] Đang tự động canh hộp thư Hotmail chờ mã 6 số TikTok gửi về...")
+            otp_code = get_outlook_otp_via_api(
+                oauth_recovery_str, sig,
+                stop_event=self.global_stop_event,
+                pause_event=self.global_pause_event,
+                prefer_sender="tiktok"
+            )
+            if otp_code and not self.global_stop_event.is_set():
+                prev_auto = self._auto_gpm_after_otp
+                self._auto_gpm_after_otp = False
+                self.otp_received_signal.emit(otp_code)
+                self._auto_gpm_after_otp = prev_auto
+                self.background_log_signal.emit(
+                    f"🎯 [OTP TikTok]: {otp_code} — Đã copy sẵn vào Clipboard, bạn chỉ việc Ctrl+V vào Chrome!"
+                )
+
+        # 2. Theo dõi URL qua HTTP /json/list (tối đa 180s) — hoàn toàn không gắn Playwright CDP!
+        for sec in range(180):
+            if self.wait_if_paused_or_stopped(1):
+                return None
+            try:
+                tabs = requests.get(f"{remote_address}/json/list", timeout=2).json()
+                tt_urls = [(t.get("url") or "").lower() for t in tabs if "tiktok.com" in (t.get("url") or "").lower()]
+                if any("/login" in u for u in tt_urls):
+                    saw_login_url = True
+                    if not otp_watcher_started and oauth_recovery_str:
+                        otp_watcher_started = True
+                        threading.Thread(target=_watch_tiktok_otp, daemon=True).start()
+                elif saw_login_url and tt_urls:
+                    # Đã thoát khỏi /login sang trang chính (foryou / @username / home)
+                    if any(("/@" in u or "foryou" in u or u.rstrip("/").endswith("tiktok.com")) for u in tt_urls):
+                        logged_in_confirmed = True
+                        break
+            except Exception:
+                pass
+
+        if logged_in_confirmed:
+            self.background_log_signal.emit("🎉 [TikTok] Đã đăng nhập thành công trên Chrome GPM sạch!")
+            do_nick = self.cb_change_nickname.isChecked()
+            do_avatar = self.cb_change_avatar.isChecked()
+            if do_nick or do_avatar:
+                self._auto_advance_after_profile_update = True
+                self.background_log_signal.emit("🚀 [Tự động] Đang chuyển sang Đổi Avatar + Tên Nick + Username sau 2s...")
+                if self.wait_if_paused_or_stopped(2):
+                    return None
+                self.trigger_change_name_avatar_signal.emit()
+            else:
+                if target and target.get("id"):
+                    try:
+                        base_api = api_url.rstrip('/')
+                        requests.get(f"{base_api}/profiles/close/{target['id']}", timeout=5)
+                    except Exception:
+                        pass
+                try:
+                    cmd_path = r'cd /d "C:\Program Files\ExpressVPN" && .\expressvpnctl'
+                    subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
+                    self._cleanup_stale_virtual_vpn_adapters()
+                except Exception:
+                    pass
+                self.auto_advance_next_signal.emit()
+            return "done"
+
+        self.background_log_signal.emit("⏳ [GPM] Hết 180s chờ đăng nhập — giữ nguyên cửa sổ Chrome GPM để bạn tiếp tục hoặc bấm 'Đổi Tên + Avatar' khi xong.")
+        return "done"
+
     def open_gpm_profile_and_tiktok(self, profile_name, api_url, account_password=None, login_mode="qrcode", tiktok_email=None, oauth_recovery_str=None):
         """Tìm profile theo đúng tên, mở bằng GPM API v3 rồi mở TikTok qua CDP."""
         if not account_password:
@@ -6595,6 +6706,12 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             self.background_log_signal.emit("⏳ [GPM] Đã khởi động Chrome -> Đang đợi 3s để Chrome và tiện ích (ExpressVPN) ổn định...")
             if self.wait_if_paused_or_stopped(3):
                 return
+
+            # NHÁNH SẠCH 0% PLAYWRIGHT CDP LÚC LOGIN: Tránh 100% lỗi Maximum của TikTok!
+            if login_mode == "email_otp":
+                return self._run_clean_no_cdp_email_otp_login(
+                    remote_address, target, api_url, tiktok_email, account_password, oauth_recovery_str
+                )
 
             # 1. Kết nối Playwright tới trình duyệt GPM TRƯỚC TIÊN để cài đặt Mute ngay từ đầu
             try:
