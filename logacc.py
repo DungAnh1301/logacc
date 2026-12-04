@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -2232,6 +2232,10 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                     # Thử tuần tự từng email trong danh sách khớp 2 ký tự đầu
                     for rec_idx, cur_recovery in enumerate(matched_recoveries):
                         cur_email = cur_recovery.split('|')[0].strip() if '|' in cur_recovery else cur_recovery.strip()
+                        has_live_tok = await asyncio.to_thread(get_graph_access_token_quick, cur_recovery)
+                        if not has_live_tok:
+                            log_signal.emit(f"⏭️ [Hết hạn OAuth2] Bỏ qua '{cur_email}' vì token đã hết hạn (hãy vào '📋 Danh Sách Email -> 🔄 Lấy Lại OAuth2 Hết Hạn' để gia hạn)!")
+                            continue
                         log_signal.emit(f"📧 [Email {rec_idx+1}/{len(matched_recoveries)}] Thử xác thực với email: {cur_email}")
 
                         # 1. Đảm bảo đang ở màn hình Send a code (nếu đang ở màn hình OTP thì bấm Back)
@@ -2841,6 +2845,9 @@ async def process_single_account(raw_input_str, email, password, recovery_list, 
             next_active = current_recovery_list[0].split('|')[0].strip() if current_recovery_list else ""
             log_signal.emit(f"📌 [Ghim Email Tiếp Theo] Đã ghim vĩnh viễn: '{next_active}'. Tiếp tục vòng lặp tự động vô tận...")
             attempt_round += 1
+            if attempt_round > 2:
+                log_signal.emit("🛑 [Dừng an toàn] Đã thử tối đa 2 vòng lặp nhưng vẫn không nhận được OTP hợp lệ (kiểm tra lại các email khôi phục bị hết hạn OAuth2 hoặc không khớp).")
+                return
             await asyncio.sleep(2)
             continue
         except Exception as e:
