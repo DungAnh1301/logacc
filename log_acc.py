@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.6"
+APP_VERSION = "1.6.7"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -211,12 +211,15 @@ def check_auto_update(silent=False, parent_widget=None):
                     if parent_widget and hasattr(parent_widget, "update_log"):
                         parent_widget.update_log("✅ Đã cập nhật xong! Đang khởi động lại ứng dụng...")
 
-                    # Khởi động lại tiến trình
+                    # Khởi động lại tiến trình (xóa biến môi trường _MEIPASS/Qt của PyInstaller cũ để tránh lỗi Qt platform plugin)
                     args = [a for a in sys.argv[1:] if a != "--updated"]
+                    clean_env = os.environ.copy()
+                    for k in ("_MEIPASS2", "_PYI_ARCHIVE_FILE", "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "QT_QPA_PLATFORM_PLUGIN_PATH", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+                        clean_env.pop(k, None)
                     if is_frozen:
-                        subprocess.Popen([sys.executable] + args)
+                        subprocess.Popen([sys.executable] + args, env=clean_env)
                     else:
-                        subprocess.Popen([sys.executable, target_file] + args)
+                        subprocess.Popen([sys.executable, target_file] + args, env=clean_env)
 
                     if parent_widget:
                         QApplication.quit()
