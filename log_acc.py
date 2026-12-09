@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.3"
+APP_VERSION = "1.7.4"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1747,8 +1747,8 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         return msg
 
             await pause_event.wait()
-            log_signal.emit(f"🚀 [Bước 1] Nạp login.live.com trên Chrome GPM sạch cho: {email}")
-            await _cdp("Page.navigate", {"url": "https://login.live.com/"})
+            log_signal.emit(f"🚀 [Bước 1] Nạp thẳng link OAuth2 (TARGET_URL) trên Chrome GPM sạch cho: {email}")
+            await _cdp("Page.navigate", {"url": TARGET_URL})
             await asyncio.sleep(2.5)
 
             for _ in range(30):
