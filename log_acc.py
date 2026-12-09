@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.4"
+APP_VERSION = "1.7.5"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1709,7 +1709,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
 
     remote_debug_addr = None
     try:
-        start_resp = requests.get(f"{gpm_base}/api/v3/profiles/start/{tmp_gpm_id}", timeout=20).json()
+        start_resp = requests.get(f"{gpm_base}/api/v3/profiles/start/{tmp_gpm_id}", params={"win_pos": "10,10", "win_size": "480,760"}, timeout=20).json()
         if not start_resp.get("success") or not start_resp.get("data"):
             raise RuntimeError(f"GPM không khởi động được profile tạm: {start_resp.get('message', start_resp)}")
         remote_debug_addr = start_resp["data"].get("remote_debugging_address")
@@ -1745,6 +1745,17 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                     msg = json.loads(await ws.recv())
                     if msg.get("id") == cid:
                         return msg
+
+            try:
+                w_res = await _cdp("Browser.getWindowForTarget")
+                wid = (w_res.get("result") or {}).get("windowId")
+                if wid:
+                    await _cdp("Browser.setWindowBounds", {
+                        "windowId": wid,
+                        "bounds": {"left": 10, "top": 10, "width": 480, "height": 760, "windowState": "normal"}
+                    })
+            except Exception:
+                pass
 
             await pause_event.wait()
             log_signal.emit(f"🚀 [Bước 1] Nạp thẳng link OAuth2 (TARGET_URL) trên Chrome GPM sạch cho: {email}")
@@ -6652,6 +6663,7 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
 
             response = requests.get(
                 f"{api_url}/profiles/start/{target['id']}",
+                params={"win_pos": "10,10", "win_size": "480,760"},
                 timeout=30
             )
             response.raise_for_status()
@@ -7369,6 +7381,7 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                         set_gpm_profile_mute_site(target.get("profile_path"))
                     start_res = requests.get(
                         f"{api}/profiles/start/{target['id']}",
+                        params={"win_pos": "10,10", "win_size": "480,760"},
                         timeout=30
                     )
                     start_res.raise_for_status()
