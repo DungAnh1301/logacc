@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.8.4"
+APP_VERSION = "1.8.5"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1650,6 +1650,22 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
     elif not recovery_list:
         recovery_list = []
 
+    # Nếu cuối dòng tài khoản đầu vào có sẵn email khôi phục dạng ...@... (khác email đăng nhập) -> dùng thẳng không cần lọc!
+    pinned_tail_recovery = None
+    raw_parts_chk = [p.strip() for p in (raw_input_str or "").split('|') if p.strip()]
+    if len(raw_parts_chk) >= 2:
+        tail_candidate = raw_parts_chk[-1]
+        if re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', tail_candidate) and tail_candidate.lower() != (email or "").strip().lower():
+            matched_full = None
+            for r in recovery_list:
+                r_em = r.split('|')[0].strip() if '|' in r else r.strip()
+                if r_em.lower() == tail_candidate.lower():
+                    matched_full = r
+                    break
+            pinned_tail_recovery = matched_full if matched_full else tail_candidate
+            recovery_list = [pinned_tail_recovery]
+            log_signal.emit(f"🎯 [Email Khôi Phục Sẵn] Phát hiện email khôi phục ở cuối dòng nick: {tail_candidate} -> Nhập thẳng không cần lọc!")
+
     CLIENT_ID = "b849bc72-dc2c-492f-b087-71e84e926496"
     REDIRECT_URI = "https://login.microsoftonline.com/common/oauth2/nativeclient"
     SCOPES = "offline_access https://graph.microsoft.com/Mail.Read https://graph.microsoft.com/User.Read https://outlook.office.com/IMAP.AccessAsUser.All"
@@ -1945,7 +1961,10 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
 
                     m = re.search(r'([a-zA-Z0-9._%+-]+?)\*+@([a-zA-Z0-9.-]+)', proof_text)
                     matched_recoveries = []
-                    if m:
+                    if pinned_tail_recovery:
+                        matched_recoveries = [pinned_tail_recovery]
+                        log_signal.emit(f"🎯 [Dùng thẳng Email Khôi Phục] Nhập trực tiếp: {pinned_tail_recovery.split('|')[0].strip()}")
+                    elif m:
                         masked_prefix = m.group(1).lower().strip()
                         masked_domain = m.group(2).lower().strip()
                         prefix_2 = masked_prefix[:2]
@@ -2165,7 +2184,10 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         m = re.search(r'([a-zA-Z0-9._%+-]+?)\*+@([a-zA-Z0-9.-]+)', tile_text)
 
                     matched_recoveries = []
-                    if m:
+                    if pinned_tail_recovery:
+                        matched_recoveries = [pinned_tail_recovery]
+                        log_signal.emit(f"🎯 [Dùng thẳng Email Khôi Phục] Nhập trực tiếp: {pinned_tail_recovery.split('|')[0].strip()}")
+                    elif m:
                         masked_prefix = m.group(1).lower().strip()
                         masked_domain = m.group(2).lower().strip()
                         prefix_2 = masked_prefix[:2]  # Lấy đúng 2 ký tự đầu theo yêu cầu của Sếp
@@ -2192,7 +2214,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                     for rec_idx, cur_recovery in enumerate(matched_recoveries):
                         cur_email = cur_recovery.split('|')[0].strip() if '|' in cur_recovery else cur_recovery.strip()
                         has_live_tok = await asyncio.to_thread(get_graph_access_token_quick, cur_recovery)
-                        if not has_live_tok:
+                        if not has_live_tok and not pinned_tail_recovery:
                             log_signal.emit(f"⏭️ [Hết hạn OAuth2] Bỏ qua '{cur_email}' vì token đã hết hạn (hãy vào '📋 Danh Sách Email -> 🔄 Lấy Lại OAuth2 Hết Hạn' để gia hạn)!")
                             continue
                         log_signal.emit(f"📧 [Email {rec_idx+1}/{len(matched_recoveries)}] Thử xác thực với email: {cur_email}")
@@ -2308,7 +2330,13 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                             await asyncio.sleep(2)
                             continue
 
-                        # 5. Kiểm tra OTP đúng 5 lần trên cur_recovery
+                        # 5. Kiểm tra OTP đúng 5 lần trên cur_recovery (nếu dùng email cuối dòng không có OAuth2 -> đứng chờ nhập tay)
+                        if not has_live_tok and pinned_tail_recovery:
+                            used_recovery_email = cur_email
+                            log_signal.emit(f"✋ Đã nhập & gửi mã tới {cur_email} (chưa có OAuth2 tự đọc) -> Đứng chờ bạn nhập mã OTP tay & tự soi bắt OAuth2!")
+                            manual_otp_wait = True
+                            recovery_verified = True
+                            break
                         log_signal.emit(f"⏳ Đang đợi OTP về hộp thư {cur_email} (kiểm tra 5 lần)...")
                         otp_code = None
                         for poll_attempt in range(5):
@@ -2394,25 +2422,29 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         manual_otp_wait = True
                         break
 
-                    # Kiểm tra gợi ý email nhận mã trên màn hình (ví dụ: ta*****@gmail.com hoặc du*****@hotmail.com)
-                    vis_hint_txt = await page.evaluate("() => (document.body ? document.body.innerText : '')")
-                    m_hint = re.search(r'([a-zA-Z0-9._%+-]+)\*+@([a-zA-Z0-9.-]+)', vis_hint_txt)
+                    # Kiểm tra gợi ý email nhận mã trên màn hình (trừ khi nick đã có sẵn email khôi phục ở cuối dòng thì nhập thẳng)
                     candidate_recoveries = list(recovery_list)
-                    if m_hint:
-                        h_prefix = m_hint.group(1).lower()
-                        h_domain = m_hint.group(2).lower()
-                        matched_rec = [
-                            r for r in recovery_list
-                            if (r.split('|')[0].strip().lower().startswith(h_prefix)
-                                and r.split('|')[0].strip().lower().endswith(f"@{h_domain}"))
-                        ]
-                        if not matched_rec:
-                            log_signal.emit(f"⚠️ [Không khớp Email] Microsoft yêu cầu '{h_prefix}***@{h_domain}' nhưng danh sách hiện có không có email nào khớp!")
-                            log_signal.emit("✋ [Dừng đợi tay] Giữ nguyên Chrome GPM để bạn tự xử lý/nhập mã — tool sẽ tự bắt OAuth2 ngay khi bạn qua bước này!")
-                            manual_otp_wait = True
-                            break
-                        candidate_recoveries = matched_rec
-                        log_signal.emit(f"🔍 Nhận diện email khôi phục: {h_prefix}***@{h_domain} -> Khớp {len(candidate_recoveries)}/{len(recovery_list)} email.")
+                    if pinned_tail_recovery:
+                        candidate_recoveries = [pinned_tail_recovery]
+                        log_signal.emit(f"🎯 [Dùng thẳng Email Khôi Phục] Nhập trực tiếp: {pinned_tail_recovery.split('|')[0].strip()}")
+                    else:
+                        vis_hint_txt = await page.evaluate("() => (document.body ? document.body.innerText : '')")
+                        m_hint = re.search(r'([a-zA-Z0-9._%+-]+)\*+@([a-zA-Z0-9.-]+)', vis_hint_txt)
+                        if m_hint:
+                            h_prefix = m_hint.group(1).lower()
+                            h_domain = m_hint.group(2).lower()
+                            matched_rec = [
+                                r for r in recovery_list
+                                if (r.split('|')[0].strip().lower().startswith(h_prefix)
+                                    and r.split('|')[0].strip().lower().endswith(f"@{h_domain}"))
+                            ]
+                            if not matched_rec:
+                                log_signal.emit(f"⚠️ [Không khớp Email] Microsoft yêu cầu '{h_prefix}***@{h_domain}' nhưng danh sách hiện có không có email nào khớp!")
+                                log_signal.emit("✋ [Dừng đợi tay] Giữ nguyên Chrome GPM để bạn tự xử lý/nhập mã — tool sẽ tự bắt OAuth2 ngay khi bạn qua bước này!")
+                                manual_otp_wait = True
+                                break
+                            candidate_recoveries = matched_rec
+                            log_signal.emit(f"🔍 Nhận diện email khôi phục: {h_prefix}***@{h_domain} -> Khớp {len(candidate_recoveries)}/{len(recovery_list)} email.")
 
                     recovery_success = False
                     for rec_idx, cur_recovery in enumerate(candidate_recoveries):
