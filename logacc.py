@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -2630,7 +2630,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             # ==========================================
             # BƯỚC 4: XỬ LÝ MÀN HÌNH CẤP QUYỀN (ACCEPT / SKIP) LẤY OAUTH2
             # ==========================================
-            if "oauth20_authorize" not in page.url.lower() and "nativeclient" not in page.url.lower() and "code=" not in page.url:
+            if (not manual_otp_wait) and "oauth20_authorize" not in page.url.lower() and "nativeclient" not in page.url.lower() and "code=" not in page.url:
                 try:
                     await page.goto(TARGET_URL, timeout=60000)
                     await asyncio.sleep(1.5)
