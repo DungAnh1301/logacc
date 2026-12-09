@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.4"
+APP_VERSION = "1.6.5"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1689,6 +1689,23 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
         await context.clear_permissions()
         
         page = await context.new_page()
+        try:
+            cdp = await context.new_cdp_session(page)
+            await cdp.send("Emulation.setUserAgentOverride", {
+                "userAgent": iphone_ua,
+                "platform": "iPhone",
+                "userAgentMetadata": {
+                    "brands": [],
+                    "fullVersionList": [],
+                    "platform": "iOS",
+                    "platformVersion": ios_dot,
+                    "architecture": "",
+                    "model": "iPhone",
+                    "mobile": True,
+                }
+            })
+        except Exception:
+            pass
 
         async def safe_page_content(pg, retries=5, delay=0.5):
             for _ in range(retries):
@@ -1787,15 +1804,20 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                 pass
             await asyncio.sleep(3)
 
-            # Kiểm tra nếu Microsoft báo 'Password sign-in isn't available. Try another method.' -> quay lại lấy OTP Email khôi phục
+            # Kiểm tra nếu Microsoft báo 'Password sign-in isn't available. Try another method.' -> thử đăng nhập qua https://login.live.com/ (web thường) rồi chuyển về TARGET_URL
             try:
                 pw_err_txt = await page.evaluate("() => (document.body ? document.body.innerText : '').toLowerCase()")
                 if "password sign-in isn't available" in pw_err_txt or "try another method" in pw_err_txt:
-                    log_signal.emit("⚠️ [Microsoft] Bị chặn 'Password sign-in isn't available' -> Đang tự quay lại để xác minh qua Email OTP khôi phục...")
-                    back_btn = page.locator("#idBtn_Back, button[aria-label='Back'], button[data-testid='backButton'], button[aria-label='Close']").first
-                    if await back_btn.count() > 0 and await back_btn.is_visible():
-                        await back_btn.click(timeout=3000)
-                        await asyncio.sleep(2)
+                    log_signal.emit("⚠️ [Microsoft] Bị chặn mật khẩu tại OAuth URL -> Chuyển sang đăng nhập qua web chuẩn login.live.com...")
+                    await page.goto("https://login.live.com/", timeout=60000)
+                    await page.wait_for_selector("input[type='email']", state="visible", timeout=15000)
+                    await page.fill("input[type='email']", email)
+                    await page.click("#idSIButton9")
+                    await asyncio.sleep(2.5)
+                    if await page.is_visible(pwd_selector):
+                        await page.fill(pwd_selector, password)
+                        await page.locator(pwd_selector).press("Enter")
+                        await asyncio.sleep(3)
             except Exception:
                 pass
 
@@ -2532,6 +2554,12 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             # ==========================================
             # BƯỚC 4: XỬ LÝ MÀN HÌNH CẤP QUYỀN (ACCEPT / SKIP) LẤY OAUTH2
             # ==========================================
+            if "oauth20_authorize" not in page.url.lower() and "nativeclient" not in page.url.lower() and "code=" not in page.url:
+                try:
+                    await page.goto(TARGET_URL, timeout=60000)
+                    await asyncio.sleep(1.5)
+                except Exception:
+                    pass
             log_signal.emit(f"🧭 [Bước 4] Đang tự động soi màn hình cấp quyền (Accept/Skip) & Auth Code để lấy OAuth2...")
             sel_accept = "button[data-testid='appConsentPrimaryButton'], button:has-text('Accept'), button:has-text('Chấp nhận'), input[value='Accept']"
             sel_skip = "a#iShowSkip, .internal-link:has-text('Skip for now')"
