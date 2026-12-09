@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.5"
+APP_VERSION = "1.6.6"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1745,11 +1745,12 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             # BƯỚC 1: NHẬP TÀI KHOẢN & BẤM NEXT
             # ==========================================
             await pause_event.wait()
-            log_signal.emit(f"🚀 [Bước 1] Nạp trang đăng nhập cho: {email}")
-            await page.goto(TARGET_URL, timeout=60000)
+            log_signal.emit(f"🚀 [Bước 1] Nạp trang đăng nhập chuẩn (login.live.com) cho: {email}")
+            await page.goto("https://login.live.com/", timeout=60000)
 
             await page.wait_for_selector("input[type='email']", state="visible")
-            await page.fill("input[type='email']", email) 
+            await page.locator("input[type='email']").click()
+            await page.locator("input[type='email']").press_sequentially(email, delay=35)
             await page.click("#idSIButton9")
             await asyncio.sleep(2)
 
@@ -1793,7 +1794,8 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             log_signal.emit(f"🔑 Đang điền mật khẩu...")
             await page.wait_for_selector(pwd_selector, state="visible", timeout=15000)
             await asyncio.sleep(1)
-            await page.fill(pwd_selector, password) 
+            await page.locator(pwd_selector).first.click()
+            await page.locator(pwd_selector).first.press_sequentially(password, delay=35)
             log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
             await page.locator(pwd_selector).click(force=True, no_wait_after=True)
             await page.locator(pwd_selector).press("Enter")
