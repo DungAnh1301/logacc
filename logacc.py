@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.8.2"
+APP_VERSION = "1.8.3"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1721,100 +1721,9 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
         remote_debug_addr = start_resp["data"].get("remote_debugging_address")
         if not remote_debug_addr:
             raise RuntimeError("GPM không trả về remote_debugging_address.")
-        log_signal.emit(f"✅ [GPM Tạm] Đã mở Chrome GPM '{tmp_gpm_name}' ({remote_debug_addr}) -> Nạp login.live.com...")
-
-        ws_url = None
-        for _ in range(40):
-            try:
-                data = json.loads(urllib.request.urlopen(f"http://{remote_debug_addr}/json/list", timeout=2).read().decode())
-                for t in data:
-                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                        ws_url = t["webSocketDebuggerUrl"]
-                        break
-                if ws_url:
-                    break
-            except Exception:
-                pass
-            await asyncio.sleep(0.35)
-
-        if not ws_url:
-            raise RuntimeError(f"Không kết nối được WebSocket CDP tới GPM ({remote_debug_addr}).")
-
-        async with websockets.connect(ws_url) as ws:
-            _mid = 0
-            async def _cdp(method, params=None):
-                nonlocal _mid
-                _mid += 1
-                cid = _mid
-                await ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
-                while True:
-                    msg = json.loads(await ws.recv())
-                    if msg.get("id") == cid:
-                        return msg
-
-            try:
-                w_res = await _cdp("Browser.getWindowForTarget")
-                wid = (w_res.get("result") or {}).get("windowId")
-                if wid:
-                    await _cdp("Browser.setWindowBounds", {
-                        "windowId": wid,
-                        "bounds": {"left": 10, "top": 10, "width": 480, "height": 760, "windowState": "normal"}
-                    })
-            except Exception:
-                pass
-
-            await pause_event.wait()
-            log_signal.emit(f"🚀 [Bước 1] Nạp thẳng link OAuth2 (TARGET_URL) trên Chrome GPM sạch cho: {email}")
-            await _cdp("Page.navigate", {"url": TARGET_URL})
-            await asyncio.sleep(2.5)
-
-            for _ in range(30):
-                r = await _cdp("Runtime.evaluate", {"expression": "!!document.querySelector(\"input[type='email']\")"})
-                if r.get("result", {}).get("result", {}).get("value"):
-                    break
-                await asyncio.sleep(0.5)
-            await _cdp("Runtime.evaluate", {"expression": "document.querySelector(\"input[type='email']\").focus()"})
-            await _cdp("Input.insertText", {"text": email})
-            await asyncio.sleep(0.5)
-            await _cdp("Runtime.evaluate", {"expression": "(document.querySelector(\"#idSIButton9\") || document.querySelector(\"button[type='submit']\")).click()"})
-            await asyncio.sleep(2.5)
-
-            log_signal.emit(f"🔍 [Bước 2] Kiểm tra khung nhập mật khẩu...")
-            pw_ready = False
-            use_pw_clicked = False
-            for _ in range(25):
-                r_pw = await _cdp("Runtime.evaluate", {"expression": "(() => { const el = document.querySelector(\"input[type='password'], #i0118\"); return !!(el && el.offsetParent !== null); })()"})
-                if r_pw.get("result", {}).get("result", {}).get("value"):
-                    pw_ready = True
-                    break
-                if not use_pw_clicked:
-                    r_use = await _cdp("Runtime.evaluate", {"expression": """(() => {
-                        const btns = Array.from(document.querySelectorAll('button, a, [role="button"]'));
-                        const b = btns.find(el => (el.innerText || '').trim().toLowerCase() === 'use your password');
-                        if (b) { b.click(); return true; }
-                        return false;
-                    })()"""})
-                    if r_use.get("result", {}).get("result", {}).get("value"):
-                        use_pw_clicked = True
-                        log_signal.emit("🛡️ Phát hiện màn hình xác thực, đang bấm 'Use your password'...")
-                        await asyncio.sleep(2.0)
-                        continue
-                await asyncio.sleep(0.5)
-
-            if pw_ready:
-                r_focus = await _cdp("Runtime.evaluate", {"expression": "(() => { const el = document.querySelector(\"input[type='password'], #i0118\"); if (el && el.offsetParent !== null) { el.focus(); return true; } return false; })()"})
-                if r_focus.get("result", {}).get("result", {}).get("value"):
-                    log_signal.emit(f"🔑 Đang điền mật khẩu...")
-                    await _cdp("Input.insertText", {"text": password})
-                    await asyncio.sleep(0.5)
-                    log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
-                    await _cdp("Runtime.evaluate", {"expression": "(document.querySelector(\"#idSIButton9\") || document.querySelector(\"button[type='submit']\")).click()"})
-                    await asyncio.sleep(4.0)
-                else:
-                    log_signal.emit("⏭️ Không thấy ô mật khẩu hiển thị -> Chuyển sang Bước 3...")
-            else:
-                log_signal.emit("⏭️ Chưa có ô mật khẩu -> Chuyển thẳng sang Bước 3 kiểm tra xác minh...")
+        log_signal.emit(f"✅ [GPM Tạm] Đã mở Chrome GPM '{tmp_gpm_name}' ({remote_debug_addr}) -> Chạy luồng gốc từ Bước 1...")
     except Exception:
+        _ACTIVE_TMP_GPM_PROFILES.discard((gpm_base, tmp_gpm_id, tmp_gpm_name))
         try:
             requests.get(f"{gpm_base}/api/v3/profiles/close/{tmp_gpm_id}", timeout=5)
         except Exception:
@@ -1826,7 +1735,22 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
         raise
 
     async with async_playwright() as p:
-        browser = await p.chromium.connect_over_cdp(f"http://{remote_debug_addr}")
+        browser = None
+        for _ in range(15):
+            try:
+                browser = await p.chromium.connect_over_cdp(f"http://{remote_debug_addr}", timeout=4000)
+                if browser:
+                    break
+            except Exception:
+                await asyncio.sleep(0.5)
+        if not browser:
+            _ACTIVE_TMP_GPM_PROFILES.discard((gpm_base, tmp_gpm_id, tmp_gpm_name))
+            try:
+                requests.get(f"{gpm_base}/api/v3/profiles/close/{tmp_gpm_id}", timeout=5)
+                requests.get(f"{gpm_base}/api/v3/profiles/delete/{tmp_gpm_id}?mode=2", timeout=5)
+            except Exception:
+                pass
+            raise RuntimeError(f"Không kết nối được Playwright CDP tới GPM ({remote_debug_addr}).")
         context = browser.contexts[0]
         page = context.pages[0]
 
@@ -1884,7 +1808,68 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             return False
 
         try:
-            # Bước 1 & 2 đã chạy trên Chrome sạch qua WebSocket CDP (0% Playwright) -> chuyển thẳng sang Bước 3
+            # ==========================================
+            # BƯỚC 1: NHẬP TÀI KHOẢN & BẤM NEXT (Tư duy gốc v1.6.2 trên Chrome GPM)
+            # ==========================================
+            await pause_event.wait()
+            log_signal.emit(f"🚀 [Bước 1] Nạp trang đăng nhập cho: {email}")
+            await page.goto(TARGET_URL, timeout=60000)
+
+            await page.wait_for_selector("input[type='email']", state="visible")
+            await page.fill("input[type='email']", email)
+            await page.locator("#idSIButton9, button[type='submit']").first.click()
+            await asyncio.sleep(2)
+
+            pwd_selector = "input[type='password'], #i0118"
+
+            # ==========================================
+            # BƯỚC 2: CHECK KHUNG NHẬP PASS / CLICK USER NẾU KẸT
+            # ==========================================
+            log_signal.emit(f"🔍 [Bước 2] Kiểm tra khung nhập mật khẩu...")
+            for _ in range(8):
+                await asyncio.sleep(1)
+                content = await safe_page_content(page)
+
+                if "verify your email" in content.lower() or await page.get_by_role("button", name="Use your password").count() > 0:
+                    break
+                if await page.is_visible(pwd_selector):
+                    break
+
+                if await page.locator(f"text='{email}'").count() > 0:
+                    log_signal.emit(f"🖱️ Không thấy ô pass, đang click vào tên user...")
+                    try:
+                        await page.locator(f"text='{email}'").first.click(timeout=3000)
+                        await asyncio.sleep(2)
+                    except:
+                        pass
+                    break
+
+            # Xử lý nếu kẹt ở màn hình Verify your email có nút "Use your password"
+            content_check = await safe_page_content(page)
+            if "verify your email" in content_check.lower() or await page.get_by_role("button", name="Use your password").count() > 0:
+                if await page.get_by_role("button", name="Use your password").count() > 0:
+                    log_signal.emit(f"🛡️ Phát hiện màn hình xác thực, đang bấm 'Use your password'...")
+                    try:
+                        await page.get_by_role("button", name="Use your password").click(timeout=5000)
+                        await asyncio.sleep(2)
+                    except:
+                        pass
+
+            # NHẬP MẬT KHẨU (chỉ điền nếu có ô mật khẩu, không điền nhầm vào ô Verify your email)
+            if await page.is_visible(pwd_selector):
+                log_signal.emit(f"🔑 Đang điền mật khẩu...")
+                await page.wait_for_selector(pwd_selector, state="visible", timeout=15000)
+                await asyncio.sleep(1)
+                await page.fill(pwd_selector, password)
+                log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
+                await page.locator(pwd_selector).first.click(force=True, no_wait_after=True)
+                await page.locator(pwd_selector).first.press("Enter")
+
+                try:
+                    await page.locator("#idSIButton9, button[type='submit']").first.click(timeout=2000, force=True)
+                except:
+                    pass
+                await asyncio.sleep(3)
 
             # ==========================================
             # BƯỚC 3: CHECK KHUNG BẢO MẬT / THÊM EMAIL KHÔI PHỤC & OTP / PASSKEY
