@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.9"
+APP_VERSION = "1.8.0"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -2748,10 +2748,10 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         base_str = raw_input_str.strip()
 
                     final_result = f"{base_str}|{refresh_token}|{CLIENT_ID}"
-                    if used_recovery_email:
-                        final_result = f"{final_result}|{used_recovery_email}"
                     if extra_tail:
                         final_result = f"{final_result}|{'|'.join(extra_tail)}"
+                    if used_recovery_email:
+                        final_result = f"{final_result}|{used_recovery_email}"
                     log_signal.emit(f"💾 LẤY THÀNH CÔNG:")
                     result_signal.emit(final_result)
 
