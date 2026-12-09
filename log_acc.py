@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.2"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1780,25 +1780,40 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             await asyncio.sleep(2.5)
 
             log_signal.emit(f"🔍 [Bước 2] Kiểm tra khung nhập mật khẩu...")
+            pw_ready = False
+            use_pw_clicked = False
             for _ in range(25):
-                r_pw = await _cdp("Runtime.evaluate", {"expression": "!!document.querySelector(\"input[type='password'], #i0118\")"})
+                r_pw = await _cdp("Runtime.evaluate", {"expression": "(() => { const el = document.querySelector(\"input[type='password'], #i0118\"); return !!(el && el.offsetParent !== null); })()"})
                 if r_pw.get("result", {}).get("result", {}).get("value"):
+                    pw_ready = True
                     break
-                await _cdp("Runtime.evaluate", {"expression": """(() => {
-                    const btns = Array.from(document.querySelectorAll('button, a, span'));
-                    const b = btns.find(el => (el.innerText || '').trim().toLowerCase().includes('use your password'));
-                    if (b) { b.click(); return true; }
-                    return false;
-                })()"""})
+                if not use_pw_clicked:
+                    r_use = await _cdp("Runtime.evaluate", {"expression": """(() => {
+                        const btns = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+                        const b = btns.find(el => (el.innerText || '').trim().toLowerCase() === 'use your password');
+                        if (b) { b.click(); return true; }
+                        return false;
+                    })()"""})
+                    if r_use.get("result", {}).get("result", {}).get("value"):
+                        use_pw_clicked = True
+                        log_signal.emit("🛡️ Phát hiện màn hình xác thực, đang bấm 'Use your password'...")
+                        await asyncio.sleep(2.0)
+                        continue
                 await asyncio.sleep(0.5)
 
-            log_signal.emit(f"🔑 Đang điền mật khẩu...")
-            await _cdp("Runtime.evaluate", {"expression": "document.querySelector(\"input[type='password'], #i0118\").focus()"})
-            await _cdp("Input.insertText", {"text": password})
-            await asyncio.sleep(0.5)
-            log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
-            await _cdp("Runtime.evaluate", {"expression": "(document.querySelector(\"#idSIButton9\") || document.querySelector(\"button[type='submit']\")).click()"})
-            await asyncio.sleep(4.0)
+            if pw_ready:
+                r_focus = await _cdp("Runtime.evaluate", {"expression": "(() => { const el = document.querySelector(\"input[type='password'], #i0118\"); if (el && el.offsetParent !== null) { el.focus(); return true; } return false; })()"})
+                if r_focus.get("result", {}).get("result", {}).get("value"):
+                    log_signal.emit(f"🔑 Đang điền mật khẩu...")
+                    await _cdp("Input.insertText", {"text": password})
+                    await asyncio.sleep(0.5)
+                    log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
+                    await _cdp("Runtime.evaluate", {"expression": "(document.querySelector(\"#idSIButton9\") || document.querySelector(\"button[type='submit']\")).click()"})
+                    await asyncio.sleep(4.0)
+                else:
+                    log_signal.emit("⏭️ Không thấy ô mật khẩu hiển thị -> Chuyển sang Bước 3...")
+            else:
+                log_signal.emit("⏭️ Chưa có ô mật khẩu -> Chuyển thẳng sang Bước 3 kiểm tra xác minh...")
     except Exception:
         try:
             requests.get(f"{gpm_base}/api/v3/profiles/close/{tmp_gpm_id}", timeout=5)
