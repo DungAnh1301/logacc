@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.7"
+APP_VERSION = "1.7.8"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1874,6 +1874,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             # ==========================================
             # BƯỚC 3: CHECK KHUNG BẢO MẬT / THÊM EMAIL KHÔI PHỤC & OTP / PASSKEY
             # ==========================================
+            used_recovery_email = recovery_list[0].split('|')[0].strip() if recovery_list else ""
             log_signal.emit(f"🛡️ [Bước 3] Kiểm tra khung bảo mật / email khôi phục...")
             if manual_otp_wait:
                 log_signal.emit("✋ [Chờ xác minh tay] Đến bước email khôi phục/OTP! Bạn hãy tự chọn email & nhập mã trên Chrome — tool đang tự động soi để bắt OAuth2 ngay khi bạn đăng nhập vào được!")
@@ -2093,6 +2094,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                             if await btn_verify.is_visible():
                                 await btn_verify.click(timeout=10000)
 
+                            used_recovery_email = cur_email
                             log_signal.emit(f"✅ Đã điền mã OTP thành công từ email {cur_email}!")
                             await asyncio.sleep(4)
                             recovery_verified = True
@@ -2335,6 +2337,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                                 if await btn_submit.is_visible():
                                     await btn_submit.click(timeout=10000)
 
+                            used_recovery_email = cur_email
                             log_signal.emit(f"✅ Đã điền mã OTP thành công từ email {cur_email}!")
                             await asyncio.sleep(4)
                             recovery_verified = True
@@ -2481,6 +2484,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                                 for index, digit in enumerate(otp_digits):
                                     await page.fill(f"#codeEntry-{index}", digit)
 
+                                used_recovery_email = rec_email
                                 log_signal.emit(f"✅ Đã điền OTP vào 6 ô từ email {rec_email} thành công.")
                                 await asyncio.sleep(4)
                                 recovery_success = True
@@ -2564,6 +2568,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                                 await page.click("#iNext, #idSIButton9")
                                 await asyncio.sleep(3)
                                 recovery_success = True
+                                used_recovery_email = rec_email
                                 log_signal.emit(f"✅ Đã điền OTP thành công cho email: {rec_email}")
                                 break
                             else:
@@ -2737,6 +2742,8 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                         base_str = raw_input_str.strip()
 
                     final_result = f"{base_str}|{refresh_token}|{CLIENT_ID}"
+                    if used_recovery_email:
+                        final_result = f"{final_result}|{used_recovery_email}"
                     log_signal.emit(f"💾 LẤY THÀNH CÔNG:")
                     result_signal.emit(final_result)
 
