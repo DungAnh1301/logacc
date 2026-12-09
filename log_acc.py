@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.6.4"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1632,10 +1632,22 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
         if not browser:
             raise RuntimeError("Không thể khởi động Google Chrome:\n" + "\n".join(launch_errs))
 
-        # Dùng vân tay thật của Google Chrome trên máy (tránh bị login.live.com soi lệch version UA/Canvas/WebGL gây lỗi Password sign-in isn't available)
-        log_signal.emit("🛡️ [Chrome Sạch] Khởi tạo phiên Chrome thật (không fake UA/Canvas lệch version)...")
+        # Giả lập thiết bị Mobile iPhone (Safari iOS) để vượt qua khóa 'Password sign-in isn't available' trên Windows PC
+        iphone_profiles = [
+            ("390", "844", "17_6", "17.6"),
+            ("393", "852", "18_1", "18.1"),
+            ("414", "896", "17_5", "17.5"),
+            ("430", "932", "18_0", "18.0"),
+        ]
+        iw, ih, ios_us, ios_dot = random.choice(iphone_profiles)
+        iphone_ua = f"Mozilla/5.0 (iPhone; CPU iPhone OS {ios_us} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{ios_dot} Mobile/15E148 Safari/604.1"
+        log_signal.emit(f"📱 [Mobile iPhone Mode] Giả lập iPhone (iOS {ios_dot} | {iw}x{ih}) để đăng nhập Hotmail...")
         context = await browser.new_context(
-            viewport={'width': 520, 'height': 680},
+            viewport={'width': int(iw), 'height': int(ih)},
+            user_agent=iphone_ua,
+            device_scale_factor=3,
+            is_mobile=True,
+            has_touch=True,
             locale="en-US",
             timezone_id="Asia/Ho_Chi_Minh"
         )
@@ -1654,10 +1666,18 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                 window.navigator.credentials.get = () => Promise.reject(new DOMException("The user canceled the operation.", "NotAllowedError"));
             }
 
-            // 2. Ẩn navigator.webdriver
+            // 2. Ẩn navigator.webdriver & đồng bộ platform iPhone
             try {
                 Object.defineProperty(navigator, 'webdriver', {
                     get: () => undefined,
+                    configurable: true
+                });
+                Object.defineProperty(navigator, 'platform', {
+                    get: () => 'iPhone',
+                    configurable: true
+                });
+                Object.defineProperty(navigator, 'maxTouchPoints', {
+                    get: () => 5,
                     configurable: true
                 });
             } catch(e) {}
