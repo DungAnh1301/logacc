@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1597,6 +1597,52 @@ async def run_gemini_cli_fallback(page, step_name, email, password, recovery_lis
 
 _ACTIVE_TMP_GPM_PROFILES = set()
 
+def _cleanup_all_outlook_tmp_gpm(gpm_base, log_cb=None):
+    """Đóng và xóa toàn bộ profile GPM tạm dùng để lấy Outlook/OAuth2 (tiền tố OUTLOOK_TMP_ hoặc _tmp_hm_)."""
+    base = get_gpm_base_url(gpm_base or "http://127.0.0.1:13600")
+    cleaned = 0
+    seen_ids = set()
+
+    # 1. Xóa các profile đang được track trong bộ nhớ
+    for g_base, g_pid, g_name in list(_ACTIVE_TMP_GPM_PROFILES):
+        _ACTIVE_TMP_GPM_PROFILES.discard((g_base, g_pid, g_name))
+        seen_ids.add(g_pid)
+        try:
+            requests.get(f"{g_base}/api/v3/profiles/close/{g_pid}", timeout=5)
+        except Exception:
+            pass
+        try:
+            requests.get(f"{g_base}/api/v3/profiles/delete/{g_pid}?mode=2", timeout=5)
+            cleaned += 1
+        except Exception:
+            pass
+
+    # 2. Quét trên GPM API để lọc sạch mọi profile thừa có tên bắt đầu bằng OUTLOOK_TMP_ / _tmp_hm_
+    try:
+        resp = requests.get(f"{base}/api/v3/profiles?per_page=200", timeout=8)
+        if resp.status_code == 200:
+            items = resp.json().get("data") or []
+            for p in items:
+                pname = str(p.get("name") or "")
+                pid = p.get("id")
+                if pid and pid not in seen_ids and (pname.startswith("OUTLOOK_TMP_") or pname.startswith("_tmp_hm_")):
+                    seen_ids.add(pid)
+                    try:
+                        requests.get(f"{base}/api/v3/profiles/close/{pid}", timeout=5)
+                    except Exception:
+                        pass
+                    try:
+                        requests.get(f"{base}/api/v3/profiles/delete/{pid}?mode=2", timeout=5)
+                        cleaned += 1
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    if cleaned > 0 and log_cb:
+        log_cb(f"🧹 [GPM Tạm] Đã đóng và dọn sạch {cleaned} profile Outlook tạm (OUTLOOK_TMP_*) trên GPM.")
+    return cleaned
+
 async def _run_single_account_session(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, close_after_oauth=False, manual_otp_wait=False):
     await pause_event.wait()
     if isinstance(recovery_list, str):
@@ -1654,7 +1700,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
     except Exception:
         pass
 
-    tmp_gpm_name = f"_tmp_hm_{int(time.time())}_{random.randint(100, 999)}"
+    tmp_gpm_name = f"OUTLOOK_TMP_{int(time.time())}_{random.randint(100, 999)}"
     log_signal.emit(f"⚡ [GPM Tạm] Đang tạo profile tạm '{tmp_gpm_name}' trên GPM ({gpm_base})...")
     tmp_gpm_id = create_single_gpm_profile(gpm_base, tmp_gpm_name, group="All")
     if not tmp_gpm_id:
@@ -7599,22 +7645,12 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
             threading.Thread(target=_close_gpm, daemon=True).start()
             self.log_output.append("🛑 [GPM] Đang đóng trình duyệt profile GPM...")
 
-        # 5b. Đóng và xóa sạch profile GPM tạm (nếu đang mở từ luồng PLAY)
-        if _ACTIVE_TMP_GPM_PROFILES:
-            pending_tmp = list(_ACTIVE_TMP_GPM_PROFILES)
-            _ACTIVE_TMP_GPM_PROFILES.clear()
-            def _cleanup_tmp_gpm():
-                for g_base, g_pid, g_name in pending_tmp:
-                    try:
-                        requests.get(f"{g_base}/api/v3/profiles/close/{g_pid}", timeout=5)
-                    except Exception:
-                        pass
-                    try:
-                        requests.get(f"{g_base}/api/v3/profiles/delete/{g_pid}?mode=2", timeout=5)
-                    except Exception:
-                        pass
-                    self.background_log_signal.emit(f"🧹 [GPM Tạm] Đã đóng và xóa sạch profile tạm '{g_name}' khi STOP.")
-            threading.Thread(target=_cleanup_tmp_gpm, daemon=True).start()
+        # 5b. Đóng và lọc xóa sạch toàn bộ profile GPM tạm của Outlook (OUTLOOK_TMP_* / _tmp_hm_*) khi bấm STOP
+        gpm_api_cur = (self.gpm_api_input.text().strip() or "http://127.0.0.1:13600/api/v3") if hasattr(self, "gpm_api_input") else "http://127.0.0.1:13600/api/v3"
+        threading.Thread(
+            target=lambda: _cleanup_all_outlook_tmp_gpm(gpm_api_cur, self.background_log_signal.emit),
+            daemon=True
+        ).start()
 
         # 6. Khôi phục trạng thái nút bấm
         self._pending_auto_az_gpm = False
