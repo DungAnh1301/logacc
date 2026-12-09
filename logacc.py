@@ -16,6 +16,10 @@ import ctypes
 import psutil
 import threading
 import traceback
+import tempfile
+import socket
+import urllib.request
+import websockets
 
 from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, 
                              QPushButton, QTextEdit, QLineEdit, QLabel, QSizePolicy, QMessageBox,
@@ -105,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.9"
+APP_VERSION = "1.7.0"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1604,74 +1608,139 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
     
     TARGET_URL = f"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id={CLIENT_ID}&response_type=code&redirect_uri={REDIRECT_URI}&response_mode=query&scope={SCOPES.replace(' ', '%20')}&prompt=consent"
 
+    # 1. Tìm đường dẫn Google Chrome thật trên máy (khởi chạy Chrome sạch 0% Playwright ở Bước 1-2)
+    chrome_paths = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")
+    ]
+    real_chrome = None
+    for cp in chrome_paths:
+        if os.path.isfile(cp):
+            real_chrome = cp
+            break
+    if not real_chrome:
+        raise RuntimeError("Không tìm thấy Google Chrome trên máy (C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe).")
+
+    iphone_profiles = [
+        ("390", "844", "17_6", "17.6"),
+        ("393", "852", "18_1", "18.1"),
+        ("414", "896", "17_5", "17.5"),
+        ("430", "932", "18_0", "18.0"),
+    ]
+    iw, ih, ios_us, ios_dot = random.choice(iphone_profiles)
+    iphone_ua = f"Mozilla/5.0 (iPhone; CPU iPhone OS {ios_us} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{ios_dot} Mobile/15E148 Safari/604.1"
+    log_signal.emit(f"📱 [Mobile iPhone Mode] Mở Chrome sạch (0% Playwright ở Bước 1-2 | iPhone iOS {ios_dot}) cho: {email}")
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
+        _s.bind(("127.0.0.1", 0))
+        cdp_port = _s.getsockname()[1]
+
+    temp_prof = tempfile.mkdtemp(prefix="ms_clean_")
+    chrome_proc = subprocess.Popen([
+        real_chrome,
+        f"--user-data-dir={temp_prof}",
+        f"--remote-debugging-port={cdp_port}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "https://login.live.com/"
+    ])
+
+    try:
+        ws_url = None
+        for _ in range(40):
+            try:
+                data = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json/list", timeout=2).read().decode())
+                for t in data:
+                    if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+                        ws_url = t["webSocketDebuggerUrl"]
+                        break
+                if ws_url:
+                    break
+            except Exception:
+                pass
+            await asyncio.sleep(0.35)
+
+        if not ws_url:
+            raise RuntimeError("Không kết nối được WebSocket CDP tới Chrome sạch.")
+
+        async with websockets.connect(ws_url) as ws:
+            _mid = 0
+            async def _cdp(method, params=None):
+                nonlocal _mid
+                _mid += 1
+                cid = _mid
+                await ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
+                while True:
+                    msg = json.loads(await ws.recv())
+                    if msg.get("id") == cid:
+                        return msg
+
+            await _cdp("Emulation.setUserAgentOverride", {
+                "userAgent": iphone_ua,
+                "acceptLanguage": "vi-VN,vi;q=0.9,en-US;q=0.8",
+                "platform": "iPhone"
+            })
+            await _cdp("Emulation.setDeviceMetricsOverride", {
+                "width": int(iw),
+                "height": int(ih),
+                "deviceScaleFactor": 3,
+                "mobile": True
+            })
+            await _cdp("Page.reload", {"ignoreCache": True})
+            await asyncio.sleep(2.5)
+
+            await pause_event.wait()
+            log_signal.emit(f"🚀 [Bước 1] Nạp login.live.com sạch cho: {email}")
+            for _ in range(30):
+                r = await _cdp("Runtime.evaluate", {"expression": "!!document.querySelector(\"input[type='email']\")"})
+                if r.get("result", {}).get("result", {}).get("value"):
+                    break
+                await asyncio.sleep(0.5)
+            await _cdp("Runtime.evaluate", {"expression": "document.querySelector(\"input[type='email']\").focus()"})
+            await _cdp("Input.insertText", {"text": email})
+            await asyncio.sleep(0.5)
+            await _cdp("Runtime.evaluate", {"expression": "(document.querySelector(\"#idSIButton9\") || document.querySelector(\"button[type='submit']\")).click()"})
+            await asyncio.sleep(2.5)
+
+            log_signal.emit(f"🔍 [Bước 2] Kiểm tra khung nhập mật khẩu...")
+            for _ in range(25):
+                r_pw = await _cdp("Runtime.evaluate", {"expression": "!!document.querySelector(\"input[type='password'], #i0118\")"})
+                if r_pw.get("result", {}).get("result", {}).get("value"):
+                    break
+                await _cdp("Runtime.evaluate", {"expression": """(() => {
+                    const btns = Array.from(document.querySelectorAll('button, a, span'));
+                    const b = btns.find(el => (el.innerText || '').trim().toLowerCase().includes('use your password'));
+                    if (b) { b.click(); return true; }
+                    return false;
+                })()"""})
+                await asyncio.sleep(0.5)
+
+            log_signal.emit(f"🔑 Đang điền mật khẩu...")
+            await _cdp("Runtime.evaluate", {"expression": "document.querySelector(\"input[type='password'], #i0118\").focus()"})
+            await _cdp("Input.insertText", {"text": password})
+            await asyncio.sleep(0.5)
+            log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
+            await _cdp("Runtime.evaluate", {"expression": "(document.querySelector(\"#idSIButton9\") || document.querySelector(\"button[type='submit']\")).click()"})
+            await asyncio.sleep(4.0)
+    except Exception:
+        try:
+            chrome_proc.terminate()
+        except Exception:
+            pass
+        try:
+            shutil.rmtree(temp_prof, ignore_errors=True)
+        except Exception:
+            pass
+        raise
+
     async with async_playwright() as p:
-        browser = None
-        launch_errs = []
+        browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        context = browser.contexts[0]
+        page = context.pages[0]
 
-        # 1. Tìm đường dẫn Google Chrome thật trên máy
-        chrome_paths = [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")
-        ]
-        real_chrome = None
-        for cp in chrome_paths:
-            if os.path.isfile(cp):
-                real_chrome = cp
-                break
-
-        # Các tham số chặn popup WebAuthn / Passkey của Windows
-        chrome_args = [
-            "--disable-blink-features=AutomationControlled",
-            "--disable-features=WebAuthentication,WebAuthenticationNewWindowUI,WebAuthenticationProxy",
-        ]
-
-        # Ưu tiên mở Google Chrome
-        if real_chrome:
-            try:
-                browser = await p.chromium.launch(executable_path=real_chrome, headless=False, args=chrome_args)
-            except Exception as ex:
-                launch_errs.append(f"Chrome ({real_chrome}): {ex}")
-
-        if not browser:
-            try:
-                browser = await p.chromium.launch(channel="chrome", headless=False, args=chrome_args)
-            except Exception as ex:
-                launch_errs.append(f"Channel chrome: {ex}")
-
-        # Fallback về Chromium mặc định của Playwright nếu không có Chrome
-        if not browser:
-            try:
-                browser = await p.chromium.launch(headless=False, args=chrome_args)
-            except Exception as ex:
-                launch_errs.append(f"Chromium: {ex}")
-
-        if not browser:
-            raise RuntimeError("Không thể khởi động Google Chrome:\n" + "\n".join(launch_errs))
-
-        # Giả lập thiết bị Mobile iPhone (Safari iOS) để vượt qua khóa 'Password sign-in isn't available' trên Windows PC
-        iphone_profiles = [
-            ("390", "844", "17_6", "17.6"),
-            ("393", "852", "18_1", "18.1"),
-            ("414", "896", "17_5", "17.5"),
-            ("430", "932", "18_0", "18.0"),
-        ]
-        iw, ih, ios_us, ios_dot = random.choice(iphone_profiles)
-        iphone_ua = f"Mozilla/5.0 (iPhone; CPU iPhone OS {ios_us} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{ios_dot} Mobile/15E148 Safari/604.1"
-        log_signal.emit(f"📱 [Mobile iPhone Mode] Giả lập iPhone (iOS {ios_dot} | {iw}x{ih}) để đăng nhập Hotmail...")
-        context = await browser.new_context(
-            viewport={'width': int(iw), 'height': int(ih)},
-            user_agent=iphone_ua,
-            device_scale_factor=3,
-            is_mobile=True,
-            has_touch=True,
-            locale="en-US",
-            timezone_id="Asia/Ho_Chi_Minh"
-        )
-        
         stealth_script = """
         (() => {
-            // 1. Chặn triệt để Windows Hello / Passkey popup của Windows
             if (window.PublicKeyCredential) {
                 window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(false);
                 if (window.PublicKeyCredential.isConditionalMediationAvailable) {
@@ -1682,44 +1751,19 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                 window.navigator.credentials.create = () => Promise.reject(new DOMException("The user canceled the operation.", "NotAllowedError"));
                 window.navigator.credentials.get = () => Promise.reject(new DOMException("The user canceled the operation.", "NotAllowedError"));
             }
-
-            // 2. Ẩn navigator.webdriver & đồng bộ platform iPhone
-            try {
-                Object.defineProperty(navigator, 'webdriver', {
-                    get: () => undefined,
-                    configurable: true
-                });
-                Object.defineProperty(navigator, 'platform', {
-                    get: () => 'iPhone',
-                    configurable: true
-                });
-                Object.defineProperty(navigator, 'maxTouchPoints', {
-                    get: () => 5,
-                    configurable: true
-                });
-            } catch(e) {}
         })();
         """
-        await context.add_init_script(stealth_script)
-
-        await context.clear_cookies()
-        await context.clear_permissions()
-        
-        page = await context.new_page()
+        try:
+            await context.add_init_script(stealth_script)
+            await page.evaluate(stealth_script)
+        except Exception:
+            pass
         try:
             cdp = await context.new_cdp_session(page)
             await cdp.send("Emulation.setUserAgentOverride", {
                 "userAgent": iphone_ua,
-                "platform": "iPhone",
-                "userAgentMetadata": {
-                    "brands": [],
-                    "fullVersionList": [],
-                    "platform": "iOS",
-                    "platformVersion": ios_dot,
-                    "architecture": "",
-                    "model": "iPhone",
-                    "mobile": True,
-                }
+                "acceptLanguage": "vi-VN,vi;q=0.9,en-US;q=0.8",
+                "platform": "iPhone"
             })
         except Exception:
             pass
@@ -1758,89 +1802,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             return False
 
         try:
-            # ==========================================
-            # BƯỚC 1: NHẬP TÀI KHOẢN & BẤM NEXT
-            # ==========================================
-            await pause_event.wait()
-            log_signal.emit(f"🚀 [Bước 1] Nạp trang đăng nhập chuẩn (login.live.com) cho: {email}")
-            await page.goto("https://login.live.com/", timeout=60000)
-
-            await page.wait_for_selector("input[type='email']", state="visible")
-            await page.locator("input[type='email']").click()
-            await page.locator("input[type='email']").press_sequentially(email, delay=35)
-            await page.locator("#idSIButton9, button[type='submit']").first.click()
-            await asyncio.sleep(2)
-
-            pwd_selector = "input[type='password'], #i0118"
-
-            # ==========================================
-            # BƯỚC 2: CHECK KHUNG NHẬP PASS / CLICK USER NẾU KẸT
-            # ==========================================
-            log_signal.emit(f"🔍 [Bước 2] Kiểm tra khung nhập mật khẩu...")
-            for _ in range(8):
-                await asyncio.sleep(1)
-                content = await safe_page_content(page)
-                
-                # Nếu có nút "Use your password" hoặc ô pass trực tiếp thì thoát check
-                if "verify your email" in content.lower() or await page.get_by_role("button", name="Use your password").count() > 0:
-                    break
-                if await page.is_visible(pwd_selector):
-                    break
-                
-                # Nếu không thấy ô pass, check xem có hiển thị tên user để click không
-                if await page.locator(f"text='{email}'").count() > 0:
-                    log_signal.emit(f"🖱️ Không thấy ô pass, đang click vào tên user...")
-                    try:
-                        await page.locator(f"text='{email}'").first.click(timeout=3000)
-                        await asyncio.sleep(2)
-                    except:
-                        pass
-                    break
-
-            # Xử lý nếu kẹt ở màn hình Verify your email có nút "Use your password"
-            content_check = await safe_page_content(page)
-            if "verify your email" in content_check.lower() or await page.get_by_role("button", name="Use your password").count() > 0:
-                log_signal.emit(f"🛡️ Phát hiện màn hình xác thực, đang bấm 'Use your password'...")
-                try:
-                    await page.get_by_role("button", name="Use your password").click(timeout=5000)
-                    await asyncio.sleep(2)
-                except:
-                    pass
-
-            # NHẬP MẬT KHẨU
-            log_signal.emit(f"🔑 Đang điền mật khẩu...")
-            await page.wait_for_selector(pwd_selector, state="visible", timeout=15000)
-            await asyncio.sleep(1)
-            await page.locator(pwd_selector).first.click()
-            await page.locator(pwd_selector).first.press_sequentially(password, delay=35)
-            log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
-            await page.locator(pwd_selector).first.click(force=True, no_wait_after=True)
-            await page.locator(pwd_selector).first.press("Enter")
-            
-            try:
-                await asyncio.sleep(0.6)
-                if await page.is_visible(pwd_selector):
-                    await page.locator("#idSIButton9, button[type='submit']").first.click(timeout=2000, force=True)
-            except:
-                pass
-            await asyncio.sleep(3)
-
-            # Kiểm tra nếu Microsoft báo 'Password sign-in isn't available. Try another method.' -> thử đăng nhập qua https://login.live.com/ (web thường) rồi chuyển về TARGET_URL
-            try:
-                pw_err_txt = await page.evaluate("() => (document.body ? document.body.innerText : '').toLowerCase()")
-                if "password sign-in isn't available" in pw_err_txt or "try another method" in pw_err_txt:
-                    log_signal.emit("⚠️ [Microsoft] Bị chặn mật khẩu tại OAuth URL -> Chuyển sang đăng nhập qua web chuẩn login.live.com...")
-                    await page.goto("https://login.live.com/", timeout=60000)
-                    await page.wait_for_selector("input[type='email']", state="visible", timeout=15000)
-                    await page.fill("input[type='email']", email)
-                    await page.locator("#idSIButton9, button[type='submit']").first.click()
-                    await asyncio.sleep(2.5)
-                    if await page.is_visible(pwd_selector):
-                        await page.fill(pwd_selector, password)
-                        await page.locator(pwd_selector).press("Enter")
-                        await asyncio.sleep(3)
-            except Exception:
-                pass
+            # Bước 1 & 2 đã chạy trên Chrome sạch qua WebSocket CDP (0% Playwright) -> chuyển thẳng sang Bước 3
 
             # ==========================================
             # BƯỚC 3: CHECK KHUNG BẢO MẬT / THÊM EMAIL KHÔI PHỤC & OTP / PASSKEY
@@ -2734,6 +2696,15 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             raise
         except Exception as e:
             log_signal.emit(f"⚠️ Lỗi trong trình duyệt: {str(e)[:50]}")
+        finally:
+            try:
+                chrome_proc.terminate()
+            except Exception:
+                pass
+            try:
+                shutil.rmtree(temp_prof, ignore_errors=True)
+            except Exception:
+                pass
 
 
 async def process_single_account(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, recovery_changed_signal=None, worker=None, close_after_oauth=False, manual_otp_wait=False):
