@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.8"
+APP_VERSION = "1.6.9"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -190,7 +190,21 @@ def check_auto_update(silent=False, parent_widget=None):
                 if local_hash != remote_hash:
                     m_ver = re.search(rb'APP_VERSION\s*=\s*["\']([^"\']+)["\']', remote_code)
                     remote_ver = m_ver.group(1).decode('utf-8', errors='ignore') if m_ver else "mới"
-                    msg = f"🚀 Phát hiện phiên bản v{remote_ver} trên GitHub (hiện tại: v{APP_VERSION})! Đang tiến hành cập nhật..."
+                    m_lver = re.search(rb'APP_VERSION\s*=\s*["\']([^"\']+)["\']', local_code) if local_code else None
+                    local_ver = m_lver.group(1).decode('utf-8', errors='ignore') if m_lver else APP_VERSION
+                    try:
+                        def _ver_tuple(v):
+                            return tuple(int(x) for x in re.findall(r'\d+', v))
+                        if local_code and _ver_tuple(remote_ver) < _ver_tuple(local_ver):
+                            if not silent:
+                                msg = f"✅ Đang dùng bản mới hơn trên máy (v{local_ver} > GitHub v{remote_ver})."
+                                safe_print(msg)
+                                if parent_widget and hasattr(parent_widget, "update_log"):
+                                    parent_widget.update_log(msg)
+                            return False
+                    except Exception:
+                        pass
+                    msg = f"🚀 Phát hiện phiên bản v{remote_ver} trên GitHub (hiện tại: v{local_ver})! Đang tiến hành cập nhật..."
                     safe_print(msg)
                     if parent_widget and hasattr(parent_widget, "update_log"):
                         parent_widget.update_log(msg)
