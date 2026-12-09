@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.6"
+APP_VERSION = "1.7.7"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -6877,10 +6877,9 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                         except Exception:
                             pass
 
-                        # 3. Phóng to cửa sổ và đặt viewport chuẩn Desktop
+                        # 3. Đưa tab TikTok lên trước, giữ nguyên kích thước cửa sổ gọn 480x760 (không ép viewport 1280 làm che QR)
                         try:
                             target_tab.bring_to_front()
-                            target_tab.set_viewport_size({"width": 1280, "height": 800})
                         except Exception:
                             pass
 
@@ -6931,8 +6930,15 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                                         return { status: 'already_logged_in' };
                                     }
 
-                                    // 2. Kiểm tra xem mã QR đã render trên trang chưa (canvas, img, qrcode)
-                                    if (document.querySelector('canvas, [data-e2e="qr-code"], img[alt*="qr"], div[class*="qrcode"], div[class*="QRCode"]')) {
+                                    // 2. Kiểm tra xem mã QR đã render trên trang chưa (canvas, img, qrcode) và căn giữa khung gọn
+                                    const qrEl = document.querySelector('canvas, [data-e2e="qr-code"], img[alt*="qr"], div[class*="qrcode"], div[class*="QRCode"]');
+                                    if (qrEl) {
+                                        try {
+                                            if (window.innerWidth < 600) {
+                                                document.documentElement.style.zoom = '0.88';
+                                            }
+                                            qrEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+                                        } catch (e) {}
                                         return { status: 'qr_ready' };
                                     }
 
