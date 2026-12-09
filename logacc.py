@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.7"
+APP_VERSION = "1.6.8"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1754,7 +1754,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             await page.wait_for_selector("input[type='email']", state="visible")
             await page.locator("input[type='email']").click()
             await page.locator("input[type='email']").press_sequentially(email, delay=35)
-            await page.click("#idSIButton9")
+            await page.locator("#idSIButton9, button[type='submit']").first.click()
             await asyncio.sleep(2)
 
             pwd_selector = "input[type='password'], #i0118"
@@ -1800,11 +1800,13 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             await page.locator(pwd_selector).first.click()
             await page.locator(pwd_selector).first.press_sequentially(password, delay=35)
             log_signal.emit(f"✍️ Đã điền xong mật khẩu.")
-            await page.locator(pwd_selector).click(force=True, no_wait_after=True)
-            await page.locator(pwd_selector).press("Enter")
+            await page.locator(pwd_selector).first.click(force=True, no_wait_after=True)
+            await page.locator(pwd_selector).first.press("Enter")
             
             try:
-                await page.locator("#idSIButton9").click(timeout=2000, force=True)
+                await asyncio.sleep(0.6)
+                if await page.is_visible(pwd_selector):
+                    await page.locator("#idSIButton9, button[type='submit']").first.click(timeout=2000, force=True)
             except:
                 pass
             await asyncio.sleep(3)
@@ -1817,7 +1819,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                     await page.goto("https://login.live.com/", timeout=60000)
                     await page.wait_for_selector("input[type='email']", state="visible", timeout=15000)
                     await page.fill("input[type='email']", email)
-                    await page.click("#idSIButton9")
+                    await page.locator("#idSIButton9, button[type='submit']").first.click()
                     await asyncio.sleep(2.5)
                     if await page.is_visible(pwd_selector):
                         await page.fill(pwd_selector, password)
@@ -2568,7 +2570,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             log_signal.emit(f"🧭 [Bước 4] Đang tự động soi màn hình cấp quyền (Accept/Skip) & Auth Code để lấy OAuth2...")
             sel_accept = "button[data-testid='appConsentPrimaryButton'], button:has-text('Accept'), button:has-text('Chấp nhận'), input[value='Accept']"
             sel_skip = "a#iShowSkip, .internal-link:has-text('Skip for now')"
-            sel_stay = "#idSIButton9"
+            sel_stay = "#idSIButton9, #acceptButton, button[type='submit']"
 
             b4_loops = 480 if manual_otp_wait else 25
             for i in range(b4_loops):
@@ -2618,10 +2620,11 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                 except Exception:
                     continue
                 
-                if await page.is_visible(sel_stay):
-                    btn_text = await page.inner_text(sel_stay)
+                stay_loc = page.locator(sel_stay).first
+                if await stay_loc.count() > 0 and await stay_loc.is_visible():
+                    btn_text = (await stay_loc.inner_text()).strip()
                     if btn_text in ["Yes", "Có", "Next", "Tiếp theo", "Tiếp tục"]:
-                        await page.click(sel_stay)
+                        await stay_loc.click()
                         continue
 
                 if (not manual_otp_wait) and i in (8, 16):
