@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.8"
+APP_VERSION = "1.7.9"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -2730,20 +2730,28 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                 refresh_token = res_data.get('refresh_token')
 
                 if refresh_token:
-                    # Tự động cắt bỏ token cũ nếu chuỗi đầu vào đã có sẵn token ở đuôi
+                    # Tự động cắt bỏ token cũ nhưng giữ lại thời gian tạo acc / ghi chú ở cuối nếu có
                     parts = [p.strip() for p in raw_input_str.split('|') if p.strip()]
                     _, _, email_idx = extract_email_and_password(raw_input_str)
-                    
+                    uuid_re = re.compile(r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$')
+                    extra_tail = []
+
                     if email_idx != -1 and (email_idx + 1 < len(parts)):
-                        # Chỉ giữ lại từ đầu đến hết mật khẩu email (loại bỏ token cũ phía sau nếu có)
                         base_parts = parts[:email_idx + 2]
                         base_str = "|".join(base_parts)
+                        for p_tail in parts[email_idx + 2:]:
+                            # Bỏ qua token cũ, client_id cũ, và email khôi phục cũ -> giữ lại thời gian tạo acc ở cuối
+                            if p_tail.startswith("M.") or len(p_tail) > 50 or uuid_re.match(p_tail) or ("@" in p_tail and "." in p_tail):
+                                continue
+                            extra_tail.append(p_tail)
                     else:
                         base_str = raw_input_str.strip()
 
                     final_result = f"{base_str}|{refresh_token}|{CLIENT_ID}"
                     if used_recovery_email:
                         final_result = f"{final_result}|{used_recovery_email}"
+                    if extra_tail:
+                        final_result = f"{final_result}|{'|'.join(extra_tail)}"
                     log_signal.emit(f"💾 LẤY THÀNH CÔNG:")
                     result_signal.emit(final_result)
 
