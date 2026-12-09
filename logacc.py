@@ -105,7 +105,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.6.3"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1632,183 +1632,36 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
         if not browser:
             raise RuntimeError("Không thể khởi động Google Chrome:\n" + "\n".join(launch_errs))
 
-        # ========================================================
-        # KHỞI TẠO BỘ FAKE FINGERPRINT RIÊNG BIỆT CHO MỖI TÀI KHOẢN
-        # ========================================================
-        fp = generate_fake_fingerprint()
-        short_gpu = fp["gpu_renderer"].split(",")[1].strip() if "," in fp["gpu_renderer"] else fp["gpu_renderer"]
-        log_signal.emit(f"🎭 [Fake Fingerprint] Chrome v{fp['chrome_major']} | GPU: {short_gpu} | CPU: {fp['cpu_cores']}C | RAM: {fp['device_ram']}GB | Touch: {fp['touch_points']} | Screen: {fp['screen_w']}x{fp['screen_h']}")
-
+        # Dùng vân tay thật của Google Chrome trên máy (tránh bị login.live.com soi lệch version UA/Canvas/WebGL gây lỗi Password sign-in isn't available)
+        log_signal.emit("🛡️ [Chrome Sạch] Khởi tạo phiên Chrome thật (không fake UA/Canvas lệch version)...")
         context = await browser.new_context(
-            viewport={'width': 500, 'height': 650},
-            user_agent=fp["user_agent"],
+            viewport={'width': 520, 'height': 680},
             locale="en-US",
-            timezone_id="Asia/Ho_Chi_Minh",
-            has_touch=(fp["touch_points"] > 0)
+            timezone_id="Asia/Ho_Chi_Minh"
         )
         
-        # Tiêm mã JS giả lập vân tay + chặn Passkey trước khi tải bất kỳ trang web nào
-        stealth_script = f"""
-        (() => {{
+        stealth_script = """
+        (() => {
             // 1. Chặn triệt để Windows Hello / Passkey popup của Windows
-            if (window.PublicKeyCredential) {{
+            if (window.PublicKeyCredential) {
                 window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(false);
-                if (window.PublicKeyCredential.isConditionalMediationAvailable) {{
+                if (window.PublicKeyCredential.isConditionalMediationAvailable) {
                     window.PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(false);
-                }}
-            }}
-            if (window.navigator && window.navigator.credentials) {{
+                }
+            }
+            if (window.navigator && window.navigator.credentials) {
                 window.navigator.credentials.create = () => Promise.reject(new DOMException("The user canceled the operation.", "NotAllowedError"));
                 window.navigator.credentials.get = () => Promise.reject(new DOMException("The user canceled the operation.", "NotAllowedError"));
-            }}
+            }
 
             // 2. Ẩn navigator.webdriver
-            try {{
-                Object.defineProperty(navigator, 'webdriver', {{
+            try {
+                Object.defineProperty(navigator, 'webdriver', {
                     get: () => undefined,
                     configurable: true
-                }});
-            }} catch(e) {{}}
-
-            // 3. Fake Client Hints (navigator.userAgentData) khớp với User-Agent Chrome
-            try {{
-                if (navigator.userAgentData) {{
-                    Object.defineProperty(navigator, 'userAgentData', {{
-                        get: () => ({{
-                            brands: [
-                                {{ brand: "Chromium", version: "{fp['chrome_major']}" }},
-                                {{ brand: "Google Chrome", version: "{fp['chrome_major']}" }},
-                                {{ brand: "Not=A?Brand", version: "24" }}
-                            ],
-                            mobile: false,
-                            platform: "Windows",
-                            getHighEntropyValues: async (hints) => ({{
-                                architecture: "x86",
-                                bitness: "64",
-                                brands: [
-                                    {{ brand: "Chromium", version: "{fp['chrome_major']}" }},
-                                    {{ brand: "Google Chrome", version: "{fp['chrome_major']}" }},
-                                    {{ brand: "Not=A?Brand", version: "24" }}
-                                ],
-                                fullVersionList: [
-                                    {{ brand: "Chromium", version: "{fp['chrome_full']}" }},
-                                    {{ brand: "Google Chrome", version: "{fp['chrome_full']}" }},
-                                    {{ brand: "Not=A?Brand", version: "24.0.0.0" }}
-                                ],
-                                mobile: false,
-                                model: "",
-                                platform: "Windows",
-                                platformVersion: "{fp['plat_ver']}",
-                                uaFullVersion: "{fp['chrome_full']}"
-                            }})
-                        }}),
-                        configurable: true
-                    }});
-                }}
-            }} catch(e) {{}}
-
-            // 4. Fake Hardware Specs (CPU, RAM)
-            try {{
-                Object.defineProperty(navigator, 'hardwareConcurrency', {{
-                    get: () => {fp['cpu_cores']},
-                    configurable: true
-                }});
-                Object.defineProperty(navigator, 'deviceMemory', {{
-                    get: () => {fp['device_ram']},
-                    configurable: true
-                }});
-            }} catch(e) {{}}
-
-            // 5. Fake Touch points (findtouch / maxTouchPoints)
-            try {{
-                Object.defineProperty(navigator, 'maxTouchPoints', {{
-                    get: () => {fp['touch_points']},
-                    configurable: true
-                }});
-            }} catch(e) {{}}
-
-            // 6. Fake Screen Resolution & Color
-            try {{
-                const sw = {fp['screen_w']};
-                const sh = {fp['screen_h']};
-                Object.defineProperty(screen, 'width', {{ get: () => sw, configurable: true }});
-                Object.defineProperty(screen, 'height', {{ get: () => sh, configurable: true }});
-                Object.defineProperty(screen, 'availWidth', {{ get: () => sw, configurable: true }});
-                Object.defineProperty(screen, 'availHeight', {{ get: () => sh - 40, configurable: true }});
-                Object.defineProperty(screen, 'colorDepth', {{ get: () => 24, configurable: true }});
-                Object.defineProperty(screen, 'pixelDepth', {{ get: () => 24, configurable: true }});
-            }} catch(e) {{}}
-
-            // 7. Fake WebGL Vendor & Renderer
-            try {{
-                const getParameter1 = WebGLRenderingContext.prototype.getParameter;
-                WebGLRenderingContext.prototype.getParameter = function(param) {{
-                    if (param === 37445) return "{fp['gpu_vendor']}";
-                    if (param === 37446) return "{fp['gpu_renderer']}";
-                    return getParameter1.apply(this, arguments);
-                }};
-                if (window.WebGL2RenderingContext) {{
-                    const getParameter2 = WebGL2RenderingContext.prototype.getParameter;
-                    WebGL2RenderingContext.prototype.getParameter = function(param) {{
-                        if (param === 37445) return "{fp['gpu_vendor']}";
-                        if (param === 37446) return "{fp['gpu_renderer']}";
-                        return getParameter2.apply(this, arguments);
-                    }};
-                }}
-            }} catch(e) {{}}
-
-            // 8. Fake Canvas Fingerprint (chèn vi sai ngẫu nhiên từng phiên)
-            try {{
-                const shift = {fp['canvas_shift']};
-                const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-                HTMLCanvasElement.prototype.toDataURL = function(...args) {{
-                    const ctx = this.getContext('2d');
-                    if (ctx && this.width > 0 && this.height > 0) {{
-                        try {{
-                            const img = ctx.getImageData(0, 0, Math.min(this.width, 8), Math.min(this.height, 8));
-                            for (let i = 0; i < img.data.length; i += 4) {{
-                                img.data[i] = (img.data[i] + shift) % 256;
-                            }}
-                            ctx.putImageData(img, 0, 0);
-                        }} catch(err) {{}}
-                    }}
-                    return origToDataURL.apply(this, args);
-                }};
-
-                const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-                CanvasRenderingContext2D.prototype.getImageData = function(...args) {{
-                    const imgData = origGetImageData.apply(this, args);
-                    if (imgData && imgData.data && imgData.data.length > 0) {{
-                        for (let i = 0; i < Math.min(imgData.data.length, 32); i += 4) {{
-                            imgData.data[i] = (imgData.data[i] + shift) % 256;
-                        }}
-                    }}
-                    return imgData;
-                }};
-            }} catch(e) {{}}
-
-            // 9. Fake AudioContext Fingerprint
-            try {{
-                if (window.AudioBuffer) {{
-                    const origGetChannelData = AudioBuffer.prototype.getChannelData;
-                    AudioBuffer.prototype.getChannelData = function(...args) {{
-                        const data = origGetChannelData.apply(this, args);
-                        for (let i = 0; i < Math.min(data.length, 50); i += 5) {{
-                            data[i] += {fp['audio_noise']};
-                        }}
-                        return data;
-                    }};
-                }}
-            }} catch(e) {{}}
-
-            // 10. Fake Chrome Object & Plugins
-            try {{
-                if (!window.chrome) window.chrome = {{}};
-                if (!window.chrome.runtime) window.chrome.runtime = {{}};
-                if (!window.chrome.loadTimes) window.chrome.loadTimes = () => ({{}});
-                if (!window.chrome.csi) window.chrome.csi = () => ({{}});
-            }} catch(e) {{}}
-        }})();
+                });
+            } catch(e) {}
+        })();
         """
         await context.add_init_script(stealth_script)
 
@@ -1912,7 +1765,19 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                 await page.locator("#idSIButton9").click(timeout=2000, force=True)
             except:
                 pass
-            await asyncio.sleep(3) 
+            await asyncio.sleep(3)
+
+            # Kiểm tra nếu Microsoft báo 'Password sign-in isn't available. Try another method.' -> quay lại lấy OTP Email khôi phục
+            try:
+                pw_err_txt = await page.evaluate("() => (document.body ? document.body.innerText : '').toLowerCase()")
+                if "password sign-in isn't available" in pw_err_txt or "try another method" in pw_err_txt:
+                    log_signal.emit("⚠️ [Microsoft] Bị chặn 'Password sign-in isn't available' -> Đang tự quay lại để xác minh qua Email OTP khôi phục...")
+                    back_btn = page.locator("#idBtn_Back, button[aria-label='Back'], button[data-testid='backButton'], button[aria-label='Close']").first
+                    if await back_btn.count() > 0 and await back_btn.is_visible():
+                        await back_btn.click(timeout=3000)
+                        await asyncio.sleep(2)
+            except Exception:
+                pass
 
             # ==========================================
             # BƯỚC 3: CHECK KHUNG BẢO MẬT / THÊM EMAIL KHÔI PHỤC & OTP / PASSKEY
