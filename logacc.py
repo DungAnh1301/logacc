@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1608,49 +1608,70 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
     
     TARGET_URL = f"https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id={CLIENT_ID}&response_type=code&redirect_uri={REDIRECT_URI}&response_mode=query&scope={SCOPES.replace(' ', '%20')}&prompt=consent"
 
-    # 1. Tìm đường dẫn Google Chrome thật trên máy (khởi chạy Chrome sạch 0% Playwright ở Bước 1-2)
-    chrome_paths = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")
-    ]
-    real_chrome = None
-    for cp in chrome_paths:
-        if os.path.isfile(cp):
-            real_chrome = cp
-            break
-    if not real_chrome:
-        raise RuntimeError("Không tìm thấy Google Chrome trên máy (C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe).")
+    # 1. Bật ExpressVPN Việt Nam trước khi mở GPM Chrome (giống luồng OTP + GPM)
+    await pause_event.wait()
+    exp_ctl = r"C:\Program Files\ExpressVPN\expressvpnctl.exe"
+    if os.path.isfile(exp_ctl):
+        cmd_path = r'cd /d "C:\Program Files\ExpressVPN" && .\expressvpnctl'
+        try:
+            st_cur = subprocess.run(f'{cmd_path} status', shell=True, capture_output=True, text=True, timeout=8)
+            low_cur = (st_cur.stdout or "").lower()
+            if "connected to vietnam" not in low_cur:
+                log_signal.emit("🌐 [VPN VN] Đang kết nối ExpressVPN sang IP Việt Nam (vietnam)...")
+                subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
+                await asyncio.sleep(1.2)
+                subprocess.run(f'{cmd_path} connect "vietnam"', shell=True, capture_output=True, timeout=20)
+                vpn_ok = False
+                for _ in range(8):
+                    await pause_event.wait()
+                    await asyncio.sleep(2)
+                    res_st = subprocess.run(f'{cmd_path} status', shell=True, capture_output=True, text=True, timeout=8)
+                    low_st = (res_st.stdout or "").lower()
+                    if ("connected to " in low_st or "connectionstate: connected" in low_st) and "disconnected" not in low_st and "disconnecting" not in low_st:
+                        vpn_ok = True
+                        break
+                if vpn_ok:
+                    await asyncio.sleep(1.5)
+                    log_signal.emit("🌍 [VPN VN] Đã kết nối ExpressVPN Việt Nam thành công!")
+                else:
+                    log_signal.emit("⚠️ [VPN VN] ExpressVPN phản hồi chậm, tiếp tục mở GPM...")
+            else:
+                log_signal.emit("🌍 [VPN VN] ExpressVPN đã đang ở IP Việt Nam.")
+        except Exception as ve:
+            log_signal.emit(f"⚠️ [VPN VN] Không thể kiểm tra ExpressVPN ({str(ve)[:60]}), tiếp tục mở GPM...")
 
-    iphone_profiles = [
-        ("390", "844", "17_6", "17.6"),
-        ("393", "852", "18_1", "18.1"),
-        ("414", "896", "17_5", "17.5"),
-        ("430", "932", "18_0", "18.0"),
-    ]
-    iw, ih, ios_us, ios_dot = random.choice(iphone_profiles)
-    iphone_ua = f"Mozilla/5.0 (iPhone; CPU iPhone OS {ios_us} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{ios_dot} Mobile/15E148 Safari/604.1"
-    log_signal.emit(f"📱 [Mobile iPhone Mode] Mở Chrome sạch (0% Playwright ở Bước 1-2 | iPhone iOS {ios_dot}) cho: {email}")
-
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
-        _s.bind(("127.0.0.1", 0))
-        cdp_port = _s.getsockname()[1]
-
-    temp_prof = tempfile.mkdtemp(prefix="ms_clean_")
-    chrome_proc = subprocess.Popen([
-        real_chrome,
-        f"--user-data-dir={temp_prof}",
-        f"--remote-debugging-port={cdp_port}",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "https://login.live.com/"
-    ])
-
+    # 2. Mượn GPM API tạo 1 profile tạm -> mở Chrome GPM -> chạy Bước 1-2 qua WebSocket CDP sạch (0% Playwright)
+    gpm_base = "http://127.0.0.1:13600"
     try:
+        cfg_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gui_config.json")
+        if os.path.isfile(cfg_file):
+            with open(cfg_file, "r", encoding="utf-8") as cf:
+                cfg_gpm = json.load(cf).get("gpm_api_url", "").strip()
+                if cfg_gpm:
+                    gpm_base = get_gpm_base_url(cfg_gpm)
+    except Exception:
+        pass
+
+    tmp_gpm_name = f"_tmp_hm_{int(time.time())}_{random.randint(100, 999)}"
+    log_signal.emit(f"⚡ [GPM Tạm] Đang tạo profile tạm '{tmp_gpm_name}' trên GPM ({gpm_base})...")
+    tmp_gpm_id = create_single_gpm_profile(gpm_base, tmp_gpm_name, group="All")
+    if not tmp_gpm_id:
+        raise RuntimeError(f"Không tạo được profile tạm trên GPM ({gpm_base}). Hãy kiểm tra GPMLogin đang chạy!")
+
+    remote_debug_addr = None
+    try:
+        start_resp = requests.get(f"{gpm_base}/api/v3/profiles/start/{tmp_gpm_id}", timeout=20).json()
+        if not start_resp.get("success") or not start_resp.get("data"):
+            raise RuntimeError(f"GPM không khởi động được profile tạm: {start_resp.get('message', start_resp)}")
+        remote_debug_addr = start_resp["data"].get("remote_debugging_address")
+        if not remote_debug_addr:
+            raise RuntimeError("GPM không trả về remote_debugging_address.")
+        log_signal.emit(f"✅ [GPM Tạm] Đã mở Chrome GPM '{tmp_gpm_name}' ({remote_debug_addr}) -> Nạp login.live.com...")
+
         ws_url = None
         for _ in range(40):
             try:
-                data = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json/list", timeout=2).read().decode())
+                data = json.loads(urllib.request.urlopen(f"http://{remote_debug_addr}/json/list", timeout=2).read().decode())
                 for t in data:
                     if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
                         ws_url = t["webSocketDebuggerUrl"]
@@ -1662,7 +1683,7 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             await asyncio.sleep(0.35)
 
         if not ws_url:
-            raise RuntimeError("Không kết nối được WebSocket CDP tới Chrome sạch.")
+            raise RuntimeError(f"Không kết nối được WebSocket CDP tới GPM ({remote_debug_addr}).")
 
         async with websockets.connect(ws_url) as ws:
             _mid = 0
@@ -1676,22 +1697,11 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
                     if msg.get("id") == cid:
                         return msg
 
-            await _cdp("Emulation.setUserAgentOverride", {
-                "userAgent": iphone_ua,
-                "acceptLanguage": "vi-VN,vi;q=0.9,en-US;q=0.8",
-                "platform": "iPhone"
-            })
-            await _cdp("Emulation.setDeviceMetricsOverride", {
-                "width": int(iw),
-                "height": int(ih),
-                "deviceScaleFactor": 3,
-                "mobile": True
-            })
-            await _cdp("Page.reload", {"ignoreCache": True})
+            await pause_event.wait()
+            log_signal.emit(f"🚀 [Bước 1] Nạp login.live.com trên Chrome GPM sạch cho: {email}")
+            await _cdp("Page.navigate", {"url": "https://login.live.com/"})
             await asyncio.sleep(2.5)
 
-            await pause_event.wait()
-            log_signal.emit(f"🚀 [Bước 1] Nạp login.live.com sạch cho: {email}")
             for _ in range(30):
                 r = await _cdp("Runtime.evaluate", {"expression": "!!document.querySelector(\"input[type='email']\")"})
                 if r.get("result", {}).get("result", {}).get("value"):
@@ -1725,17 +1735,17 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             await asyncio.sleep(4.0)
     except Exception:
         try:
-            chrome_proc.terminate()
+            requests.get(f"{gpm_base}/api/v3/profiles/close/{tmp_gpm_id}", timeout=5)
         except Exception:
             pass
         try:
-            shutil.rmtree(temp_prof, ignore_errors=True)
+            requests.get(f"{gpm_base}/api/v3/profiles/delete/{tmp_gpm_id}?mode=2", timeout=5)
         except Exception:
             pass
         raise
 
     async with async_playwright() as p:
-        browser = await p.chromium.connect_over_cdp(f"http://127.0.0.1:{cdp_port}")
+        browser = await p.chromium.connect_over_cdp(f"http://{remote_debug_addr}")
         context = browser.contexts[0]
         page = context.pages[0]
 
@@ -1756,15 +1766,6 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
         try:
             await context.add_init_script(stealth_script)
             await page.evaluate(stealth_script)
-        except Exception:
-            pass
-        try:
-            cdp = await context.new_cdp_session(page)
-            await cdp.send("Emulation.setUserAgentOverride", {
-                "userAgent": iphone_ua,
-                "acceptLanguage": "vi-VN,vi;q=0.9,en-US;q=0.8",
-                "platform": "iPhone"
-            })
         except Exception:
             pass
 
@@ -2698,13 +2699,14 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             log_signal.emit(f"⚠️ Lỗi trong trình duyệt: {str(e)[:50]}")
         finally:
             try:
-                chrome_proc.terminate()
+                requests.get(f"{gpm_base}/api/v3/profiles/close/{tmp_gpm_id}", timeout=5)
             except Exception:
                 pass
             try:
-                shutil.rmtree(temp_prof, ignore_errors=True)
+                requests.get(f"{gpm_base}/api/v3/profiles/delete/{tmp_gpm_id}?mode=2", timeout=5)
             except Exception:
                 pass
+            log_signal.emit(f"🧹 [GPM Tạm] Đã đóng và xóa sạch profile tạm '{tmp_gpm_name}'.")
 
 
 async def process_single_account(raw_input_str, email, password, recovery_list, log_signal, result_signal, pause_event, recovery_changed_signal=None, worker=None, close_after_oauth=False, manual_otp_wait=False):
