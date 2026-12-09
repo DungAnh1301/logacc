@@ -109,7 +109,7 @@ def global_exception_handler(exctype, value, tb):
 sys.excepthook = global_exception_handler
 
 # --- CẤU HÌNH PHIÊN BẢN & TỰ ĐỘNG CẬP NHẬT TỪ GITHUB ---
-APP_VERSION = "1.7.5"
+APP_VERSION = "1.7.6"
 GITHUB_REPO_OWNER = "DungAnh1301"
 GITHUB_REPO_NAME = "logacc"
 GITHUB_FILE_PATH = "logacc.py"
@@ -1665,9 +1665,15 @@ async def _run_single_account_session(raw_input_str, email, password, recovery_l
             st_cur = subprocess.run(f'{cmd_path} status', shell=True, capture_output=True, text=True, timeout=8)
             low_cur = (st_cur.stdout or "").lower()
             if "connected to vietnam" not in low_cur:
-                log_signal.emit("🌐 [VPN VN] Đang kết nối ExpressVPN sang IP Việt Nam (vietnam)...")
+                log_signal.emit("🌐 [VPN VN] Đang ngắt VPN cũ và chuyển ExpressVPN sang IP Việt Nam (vietnam)...")
                 subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
-                await asyncio.sleep(1.2)
+                for _ in range(12):
+                    await asyncio.sleep(0.8)
+                    st_d = subprocess.run(f'{cmd_path} status', shell=True, capture_output=True, text=True, timeout=8)
+                    low_d = (st_d.stdout or "").lower()
+                    if "not connected" in low_d or "disconnected" in low_d:
+                        break
+                await asyncio.sleep(1.0)
                 subprocess.run(f'{cmd_path} connect "vietnam"', shell=True, capture_output=True, timeout=20)
                 vpn_ok = False
                 for _ in range(8):
@@ -5894,7 +5900,15 @@ Write-Output ("REMOVED=" + ($removed -join '; ') + "|DENIED=" + $denied)
                     self.background_log_signal.emit(f"🌐 [VPN US] Đang kết nối ExpressVPN tới: {server_slug.upper()}...")
                     
                     subprocess.run(f'{cmd_path} disconnect', shell=True, capture_output=True, timeout=15)
-                    if self.wait_if_paused_or_stopped(1.5):
+                    # Đợi ExpressVPN ngắt hẳn (từ VN hoặc cụm khác) rồi mới connect sang Mỹ
+                    for _ in range(12):
+                        if self.wait_if_paused_or_stopped(0.8):
+                            return
+                        st_d = subprocess.run(f'{cmd_path} status', shell=True, capture_output=True, text=True, timeout=8)
+                        low_d = (st_d.stdout or "").lower()
+                        if "not connected" in low_d or "disconnected" in low_d:
+                            break
+                    if self.wait_if_paused_or_stopped(1.0):
                         return
                     subprocess.run(f'{cmd_path} connect "{server_slug}"', shell=True, capture_output=True, timeout=20)
                     
